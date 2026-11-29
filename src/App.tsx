@@ -28,7 +28,7 @@ import MobileAppBar from './components/layout/MobileAppBar';
 import { useMobileBack } from './hooks/useMobileBack';
 import HostQrModal from './components/common/HostQrModal';
 import { logoutUser, setSetting } from './lib/api';
-import { isTauri, isDesktopTauri, isMobilePlatform, isMobileTauri, isRemoteClient, getMobileMode, getHostUrl, SKIP_AUTO_JOIN_KEY, skipAutoJoin } from './lib/runtime';
+import { isTauri, isDesktopTauri, isMobilePlatform, isMobileTauri, isRemoteClient, hasConfiguredHost, getHostUrl, SKIP_AUTO_JOIN_KEY, skipAutoJoin } from './lib/runtime';
 import MobileConnect from './pages/mobile/MobileConnect';
 import { useUpdaterStore } from './store/UpdaterStore';
 import UpdateModal from './components/updater/UpdateModal';
@@ -196,9 +196,9 @@ export default function App() {
     }
   }, []);
 
-  // Android app: until the user picks "connect to cashier PC" or "standalone", show the connect screen.
-  const needsMobileSetup = isMobileTauri() && getMobileMode() === null;
+  // Android app: Scan QR (MobileConnect) is the default start screen whenever not connected/logged in.
   const [isSwitchHostOpen, setIsSwitchHostOpen] = useState(false);
+  const [showMobileManualLogin, setShowMobileManualLogin] = useState(false);
 
   const handleLogout = async () => {
     if (isTauri() && !isRemoteClient()) {
@@ -207,14 +207,13 @@ export default function App() {
     if (token) await logoutUser(token);
     // Remote clients auto-join the host's session; remember an explicit logout so it sticks.
     try { localStorage.setItem(SKIP_AUTO_JOIN_KEY, '1'); } catch { /* storage unavailable */ }
+    setShowMobileManualLogin(false);
     clearAuth();
   };
 
-  // Check if first-run setup has been completed
+  // Check if first-run setup has been completed (Desktop Tauri only; mobile joins a cashier PC via QR)
   useEffect(() => {
-    if (isRemoteClient() || needsMobileSetup) {
-      // Remote client (browser, or the Android app joined to a cashier PC) uses the host's
-      // data. Never block it with the desktop setup wizard!
+    if (isRemoteClient()) {
       setHasCompletedSetup(true);
       return;
     }
@@ -289,7 +288,14 @@ export default function App() {
 
   useEffect(() => {
     const verifySession = async () => {
-      // 1. If running on a client browser (mobile web/tablet) without an existing token:
+      // Android app with no host configured yet goes straight to the Scan QR start screen.
+      if (isMobileTauri() && !hasConfiguredHost()) {
+        if (token) clearAuth();
+        setIsVerifying(false);
+        return;
+      }
+
+      // 1. If running on a remote client (mobile app or browser) without an existing token:
       // Automatically query the host for its active session so it uses the SAME account!
       if (isRemoteClient() && !token && !skipAutoJoin()) {
         try {
@@ -317,7 +323,11 @@ export default function App() {
       }
       try {
         const validUser = await getCurrentUser(token);
-        setAuth(token, validUser);
+        if (validUser) {
+          setAuth(token, validUser);
+        } else {
+          clearAuth();
+        }
       } catch (e) {
         console.error("Session invalid:", e);
         clearAuth();
@@ -425,12 +435,17 @@ export default function App() {
     };
   }, [token]);
 
-  if (needsMobileSetup) {
-    return <MobileConnect variant="first-run" />;
-  }
-
   if (isSwitchHostOpen) {
-    return <MobileConnect variant="switch" onCancel={() => setIsSwitchHostOpen(false)} />;
+    return (
+      <MobileConnect
+        variant="switch"
+        onCancel={() => setIsSwitchHostOpen(false)}
+        onManualLogin={() => {
+          setIsSwitchHostOpen(false);
+          setShowMobileManualLogin(true);
+        }}
+      />
+    );
   }
 
   if (isVerifying || hasCompletedSetup === null) {
@@ -441,7 +456,7 @@ export default function App() {
     );
   }
 
-  if ((isTauri() && !isRemoteClient() && hasCompletedSetup === false) || showSetupWizard) {
+  if (isDesktopTauri() && (hasCompletedSetup === false || showSetupWizard)) {
     return (
       <SetupWizard
         onComplete={() => {
@@ -454,13 +469,22 @@ export default function App() {
   }
 
   if (!token || !user) {
+    if (isMobileTauri() && !showMobileManualLogin) {
+      return (
+        <MobileConnect
+          variant="start"
+          onManualLogin={() => setShowMobileManualLogin(true)}
+        />
+      );
+    }
+
     return (
       <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-background">
         <TitleBar />
         <div className="flex-1 flex flex-col overflow-y-auto overflow-x-hidden relative">
           <LoginPage
             onOpenSetupWizard={isRemoteClient() ? undefined : () => setShowSetupWizard(true)}
-            onChangeHost={isMobileTauri() ? () => setIsSwitchHostOpen(true) : undefined}
+            onChangeHost={isMobileTauri() ? () => setShowMobileManualLogin(false) : undefined}
           />
         </div>
       </div>

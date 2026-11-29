@@ -28,37 +28,22 @@ export const isMobileTauri = (): boolean => {
   return isTauri() && isMobilePlatform();
 };
 
-// --- Mobile app mode -------------------------------------------------------
-// The Android app can either act as a terminal for the main cashier PC ("client",
-// the same way a phone browser does) or run its own local database ("standalone").
-export type MobileMode = 'client' | 'standalone';
-const MOBILE_MODE_KEY = 'kivo_mobile_mode';
-
-export const getMobileMode = (): MobileMode | null => {
-  try {
-    const v = localStorage.getItem(MOBILE_MODE_KEY);
-    return v === 'client' || v === 'standalone' ? v : null;
-  } catch {
-    return null;
-  }
-};
-
-export const setMobileMode = (mode: MobileMode | null) => {
-  try {
-    if (mode) localStorage.setItem(MOBILE_MODE_KEY, mode);
-    else localStorage.removeItem(MOBILE_MODE_KEY);
-  } catch {
-    // Storage can be unavailable in restricted contexts
-  }
-};
-
 /**
  * True when business data lives on another device: a plain browser, or the Android
- * app connected to a main cashier PC. Such clients talk to the host over /api/lan/rpc.
+ * app acting as a LAN terminal for the main cashier PC.
  */
 export const isRemoteClient = (): boolean => {
   if (!isTauri()) return true;
-  return isMobileTauri() && getMobileMode() === 'client';
+  return isMobileTauri();
+};
+
+export const hasConfiguredHost = (): boolean => {
+  try {
+    const custom = localStorage.getItem('kivo_host_url') || localStorage.getItem('kivo_lan_parent_url');
+    return Boolean(custom && custom.trim() !== '');
+  } catch {
+    return false;
+  }
 };
 
 // Remote clients normally join the host's active session automatically. After an explicit
