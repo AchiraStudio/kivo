@@ -434,16 +434,27 @@ export default function App() {
     };
   }, [token]);
 
+  // Shared by every screen, including the connect and login screens: someone who cannot get
+  // past those must still be able to install the update that fixes it.
+  const updatePrompt = isMobileTauri() ? (
+    <AndroidUpdateSheet isOpen={isModalOpen} onClose={closeModal} updateInfo={updateInfo} />
+  ) : (
+    <UpdateModal isOpen={isModalOpen} onClose={closeModal} updateInfo={updateInfo} />
+  );
+
   if (isSwitchHostOpen) {
     return (
-      <MobileConnect
-        variant="switch"
-        onCancel={() => setIsSwitchHostOpen(false)}
-        onManualLogin={() => {
-          setIsSwitchHostOpen(false);
-          setShowMobileManualLogin(true);
-        }}
-      />
+      <>
+        <MobileConnect
+          variant="switch"
+          onCancel={() => setIsSwitchHostOpen(false)}
+          onManualLogin={() => {
+            setIsSwitchHostOpen(false);
+            setShowMobileManualLogin(true);
+          }}
+        />
+        {updatePrompt}
+      </>
     );
   }
 
@@ -470,10 +481,13 @@ export default function App() {
   if (!token || !user) {
     if (isMobileTauri() && !showMobileManualLogin) {
       return (
-        <MobileConnect
-          variant="start"
-          onManualLogin={() => setShowMobileManualLogin(true)}
-        />
+        <>
+          <MobileConnect
+            variant="start"
+            onManualLogin={() => setShowMobileManualLogin(true)}
+          />
+          {updatePrompt}
+        </>
       );
     }
 
@@ -486,6 +500,7 @@ export default function App() {
             onChangeHost={isMobileTauri() ? () => setShowMobileManualLogin(false) : undefined}
           />
         </div>
+        {updatePrompt}
       </div>
     );
   }
@@ -582,11 +597,7 @@ export default function App() {
             onClose={() => setIsHostQrOpen(false)}
           />
 
-          {isMobileTauri() ? (
-            <AndroidUpdateSheet isOpen={isModalOpen} onClose={closeModal} updateInfo={updateInfo} />
-          ) : (
-            <UpdateModal isOpen={isModalOpen} onClose={closeModal} updateInfo={updateInfo} />
-          )}
+          {updatePrompt}
         </main>
       </div>
     </div>

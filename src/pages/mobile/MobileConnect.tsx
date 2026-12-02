@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { ScanLine, Wifi, ChevronRight, ArrowLeft, History, CircleHelp, LogIn } from 'lucide-react';
+import { ScanLine, Wifi, ChevronRight, ArrowLeft, ArrowUpCircle, History, CircleHelp, LogIn } from 'lucide-react';
 import KivoLogo from '../../components/common/KivoLogo';
 import Button from '../../components/ui/Button';
 import BarcodeCameraModal from '../../components/ui/BarcodeCameraModal';
 import { toast } from '../../components/ui/Toast';
 import { decodeSessionPayload, useAuthStore } from '../../store/AuthStore';
+import { useUpdaterStore } from '../../store/UpdaterStore';
 import { parseHostLink, setHostUrl, clearSkipAutoJoin } from '../../lib/runtime';
 
 interface MobileConnectProps {
@@ -72,6 +73,8 @@ export default function MobileConnect({ variant, onCancel, onManualLogin }: Mobi
   const [scanning, setScanning] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const recent = readRecent();
+  const updateInfo = useUpdaterStore((s) => s.updateInfo);
+  const openUpdate = useUpdaterStore((s) => s.openModal);
 
   const connect = async (raw: string) => {
     setError('');
@@ -132,6 +135,18 @@ export default function MobileConnect({ variant, onCancel, onManualLogin }: Mobi
             Scan QR dari komputer kasir Kivo untuk langsung bergabung ke sesi toko.
           </p>
         </div>
+
+        {updateInfo?.has_update && (
+          <button
+            type="button"
+            onClick={openUpdate}
+            className="w-full min-h-12 mb-3 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-primary-soft text-primary text-left text-sm font-bold active:scale-[0.99] transition-transform cursor-pointer"
+          >
+            <ArrowUpCircle size={20} className="shrink-0" />
+            <span className="flex-1 min-w-0">Pembaruan v{updateInfo.latest_version.replace(/^v/i, '')} tersedia</span>
+            <ChevronRight size={18} className="shrink-0" />
+          </button>
+        )}
 
         <button
           type="button"
