@@ -3,6 +3,7 @@ import { getSuppliers, Supplier } from '../../lib/api';
 import { Loader2, Plus, Building2, Edit2, Search, Phone, AlertCircle } from 'lucide-react';
 import SupplierDrawer from './SupplierDrawer';
 import Button from '../../components/ui/Button';
+import { startWhatsAppChat } from '../../components/whatsapp/startChat';
 
 export default function SupplierList() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -143,15 +144,15 @@ export default function SupplierList() {
                     </td>
                     <td className="py-3 px-4">
                       {s.phone ? (
-                        <a
-                          href={`https://wa.me/${s.phone.replace(/[^0-9]/g, '')}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 font-mono text-xs text-heading hover:text-primary hover:underline"
+                        <button
+                          type="button"
+                          onClick={() => startWhatsAppChat({ phone: s.phone!, name: s.name })}
+                          title="Chat lewat WhatsApp"
+                          className="inline-flex items-center gap-1.5 font-mono text-xs text-heading hover:text-primary hover:underline cursor-pointer"
                         >
                           <Phone size={12} className="text-dim shrink-0" />
                           {s.phone}
-                        </a>
+                        </button>
                       ) : (
                         <span className="text-dim text-xs">-</span>
                       )}

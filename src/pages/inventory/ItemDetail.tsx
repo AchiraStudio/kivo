@@ -83,7 +83,7 @@ export default function ItemDetail({ itemId, onBack, onEditItem, refreshTrigger 
 
   const { item, units, prices, price_tiers, active_batches } = data;
 
-  const costPrice = item.cost_price || 0;
+  const costPrice = item.cost_price || item.avg_hpp || 0;
   const baseUnit = units.find((u) => u.is_base === 1) || units[0];
   const regularPrice =
     prices.find((p) => p.unit_id === baseUnit?.id && p.customer_tier === 'regular')?.price || item.price || 0;

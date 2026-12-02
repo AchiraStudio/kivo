@@ -6,6 +6,9 @@ interface KivoAndroidNative {
   openInstallSettings(): void;
   downloadAndInstall(url: string): boolean;
   openExternal(url: string): boolean;
+  // Added after the first Android releases: absent on an older installed APK, so always feature-detect.
+  openWhatsApp?(phone: string, text: string, pkg: string): boolean;
+  getWhatsAppApps?(): string;
 }
 
 export type ApkUpdateStatus = 'downloading' | 'verifying' | 'installing' | 'error';
@@ -38,12 +41,4 @@ export const openExternal = (url: string) => {
     if (bridge.openExternal(url)) return;
   }
   window.open(url, '_blank', 'noopener');
-};
-
-/** Indonesian numbers typed as 08xx become 628xx for WhatsApp. */
-export const toWhatsAppNumber = (phone: string): string => {
-  const digits = phone.replace(/[^\d]/g, '');
-  if (digits.startsWith('0')) return '62' + digits.slice(1);
-  if (digits.startsWith('62')) return digits;
-  return digits;
 };

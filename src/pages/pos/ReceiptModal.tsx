@@ -17,6 +17,8 @@ function generateReceiptBytes(data: SaleDetail, settings: { key: string; value: 
     const rAddress = settings.find(s => s.key === 'receipt_address')?.value || '';
     const rFooter = settings.find(s => s.key === 'receipt_footer')?.value || 'Terima kasih atas kunjungan Anda!';
     const pCut = settings.find(s => s.key === 'printer_autocut')?.value !== 'false';
+    // Missing setting means "on", matching the default shown in Hardware settings.
+    const kickDrawer = settings.find(s => s.key === 'drawer_auto_open')?.value !== 'false';
 
     let width = pWidth === '58mm' ? 32 : 48;
     if (pChars) {
@@ -25,7 +27,9 @@ function generateReceiptBytes(data: SaleDetail, settings: { key: string; value: 
     }
     
     const builder = new EscPosBuilder();
-    builder.kickDrawer();
+    // The drawer pulse rides along with the receipt, so the "open drawer automatically"
+    // switch in Hardware settings has to be honored here or it does nothing.
+    if (kickDrawer) builder.kickDrawer();
     builder.align('left');
     builder.bold(true).textLine(rHeader).bold(false);
     if (rAddress) builder.textLine(rAddress);
@@ -137,18 +141,14 @@ export default function ReceiptModal({ saleId, onClose }: ReceiptModalProps) {
         setPrintMsg('Menghubungi printer...');
         try {
             const settings = await getSettings();
-            const pName = settings.find(s => s.key === 'printer_name')?.value;
-
-            if (!pName) {
-                setPrintStatus('error');
-                setPrintMsg('Printer belum dipilih. Buka Pengaturan > Hardware untuk memilih printer default.');
-                return;
-            }
+            // No saved printer is not an error: an empty name makes the backend use the Windows
+            // default printer, so a first-time cashier can print without visiting Settings.
+            const pName = settings.find(s => s.key === 'printer_name')?.value || '';
 
             const rawBytes = generateReceiptBytes(data, settings);
             await printRawReceipt(pName, rawBytes);
             setPrintStatus('success');
-            setPrintMsg(`Struk berhasil dikirim ke printer (${pName})`);
+            setPrintMsg(`Struk berhasil dikirim ke printer (${pName || 'printer default Windows'})`);
             setTimeLeft(4);
         } catch (e: any) {
             console.error("Print receipt failed:", e);

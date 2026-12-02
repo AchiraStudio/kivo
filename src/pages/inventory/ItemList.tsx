@@ -386,7 +386,7 @@ export default function ItemList({ onViewItem, onEditItem, onAddItem, onRegister
                     <div className="flex items-center gap-2 mt-1">
                       <span className="text-sm font-bold text-heading tnum">Rp {(item.price || 0).toLocaleString('id-ID')}</span>
                       {can('items.change_price') && (
-                        <span className="text-[11px] text-dim tnum">HPP Rp {(item.cost_price || 0).toLocaleString('id-ID')}</span>
+                        <span className="text-[11px] text-dim tnum">HPP Rp {(item.cost_price || item.avg_hpp || 0).toLocaleString('id-ID')}</span>
                       )}
                       {item.is_active === 0 && (
                         <span className="px-1.5 py-0.5 rounded-md bg-muted text-dim text-[11px] font-semibold border border-line">Nonaktif</span>
@@ -531,7 +531,7 @@ export default function ItemList({ onViewItem, onEditItem, onAddItem, onRegister
                           <span className="text-xs text-dim mr-1">Rp</span>
                           <input
                             type="number"
-                            defaultValue={item.cost_price || 0}
+                            defaultValue={item.cost_price || item.avg_hpp || 0}
                             onBlur={async (e) => {
                               const val = parseFloat(e.target.value);
                               if (isNaN(val) || val === item.cost_price) return;
@@ -552,7 +552,7 @@ export default function ItemList({ onViewItem, onEditItem, onAddItem, onRegister
                         </div>
                       ) : (
                         <span className="text-xs font-medium text-dim tnum">
-                          Rp {(item.cost_price || 0).toLocaleString('id-ID')}
+                          Rp {(item.cost_price || item.avg_hpp || 0).toLocaleString('id-ID')}
                         </span>
                       )}
                     </td>

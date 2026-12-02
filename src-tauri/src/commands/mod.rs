@@ -18,5 +18,8 @@ pub mod ai;
 pub mod updater;
 pub mod health;
 pub mod mcp;
+pub mod whatsapp;
+pub mod costing;
+pub mod crashlog;
 
 

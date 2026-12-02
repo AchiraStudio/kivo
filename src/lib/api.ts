@@ -51,6 +51,9 @@ const WEB_UNSUPPORTED_COMMANDS = new Set([
   'clone_from_parent',
   'check_for_updates',
   'download_and_install_update',
+  // This device's own crash log, never the host's.
+  'get_crash_log',
+  'clear_crash_log',
 ]);
 
 // Commands that need the desktop shell (file dialogs, cloud admin, user admin). A web client
@@ -100,6 +103,12 @@ const LOCAL_ONLY_COMMANDS = new Set([
   'leave_workspace',
   'create_workspace_invite',
   'create_user',
+
+  // WhatsApp must open on the device the user is sitting at, never on the host PC.
+  'open_whatsapp',
+  'get_whatsapp_capabilities',
+  'get_crash_log',
+  'clear_crash_log',
 
   // Hardware & Discovery
   'get_lan_status',

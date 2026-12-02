@@ -242,6 +242,7 @@ export default function MobileConnect({ variant, onCancel, onManualLogin }: Mobi
         onClose={() => setScanning(false)}
         onDetected={(code) => connect(code)}
         title="Scan QR Komputer Kasir"
+        variant="qr"
       />
     </div>
   );

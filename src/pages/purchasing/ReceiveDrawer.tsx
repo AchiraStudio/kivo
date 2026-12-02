@@ -100,6 +100,16 @@ export default function ReceiveDrawer({
       return toast.info('Tentukan minimal 1 barang dengan jumlah diterima > 0.');
     }
 
+    // A line received at price 0 makes that item's HPP 0 everywhere. Refuse it instead of
+    // quietly recording it.
+    const unpriced = activeLines.filter((l) => !(l.actual_price > 0));
+    if (unpriced.length > 0) {
+      return toast.error(
+        'Harga beli belum diisi',
+        `${unpriced.length} barang masih berharga 0. Isi harga belinya agar HPP tidak menjadi 0.`,
+      );
+    }
+
     setIsSubmitting(true);
     try {
       const payload: ReceiveLineInput[] = activeLines.map((l) => ({

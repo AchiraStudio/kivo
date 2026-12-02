@@ -3,7 +3,8 @@ import { getCustomers, updateCustomer, getSettings, Customer } from '../../lib/a
 import { Loader2, Plus, UserCircle, Edit2, Search, Eye, HeartPulse, RefreshCw, Phone, MessageCircle, CalendarPlus } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import { toast } from '../../components/ui/Toast';
-import { openExternal, toWhatsAppNumber } from '../../lib/androidBridge';
+import { openExternal } from '../../lib/androidBridge';
+import { startWhatsAppChat } from '../../components/whatsapp/startChat';
 import CustomerModal from './CustomerModal';
 import CustomerProfileDrawer, { ProfileTab } from './CustomerProfileDrawer';
 
@@ -251,7 +252,7 @@ export default function CustomerList() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => openExternal(`https://wa.me/${toWhatsAppNumber(c.phone!)}`)}
+                              onClick={() => startWhatsAppChat({ phone: c.phone!, name: c.name })}
                               aria-label={`WhatsApp ${c.name}`}
                               className="h-10 w-10 rounded-full border border-line flex items-center justify-center text-success active:bg-muted cursor-pointer"
                             >

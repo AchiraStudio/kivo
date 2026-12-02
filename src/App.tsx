@@ -16,6 +16,7 @@ import LoginPage from './pages/auth/LoginPage';
 import ContextMenu from './components/layout/ContextMenu';
 import { useAuthStore } from './store/AuthStore';
 import { getCurrentUser, kickCashDrawer, getSyncStatus, getSettings, invoke } from './lib/api';
+import { reportDrawerFailure } from './lib/hardwareErrors';
 import { supabase } from './lib/supabase';
 import { useSyncStore } from './store/SyncStore';
 import { useZoomStore } from './store/ZoomStore';
@@ -277,9 +278,7 @@ export default function App() {
       // Global Shortcut for Cash Drawer (F2 or Alt + C) - Instant 0-lag kick with auto-resolved printer
       if (e.key === 'F2' || (e.altKey && e.key.toLowerCase() === 'c')) {
         e.preventDefault();
-        kickCashDrawer().catch(err => {
-          console.error('[Global Shortcut F2] Failed to kick cash drawer:', err);
-        });
+        kickCashDrawer().catch(reportDrawerFailure);
       }
     };
     window.addEventListener('keydown', handleKeyDown);

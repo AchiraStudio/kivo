@@ -300,6 +300,8 @@ pub async fn create_sale(
         };
 
         let mut line_hpp_value = line.hpp_value; // fallback to frontend value
+        // The item's own cost price: the last resort before a sale would be booked at cost 0.
+        let item_cost = crate::commands::costing::item_cost_price(&mut *tx, &line.item_id).await;
 
         if hpp_method == "avg" {
             // Keep using the latest moving average from ledger or frontend
@@ -309,9 +311,7 @@ pub async fn create_sale(
             .bind(&line.item_id)
             .fetch_optional(&mut *tx).await.unwrap_or(None);
             
-            if let Some(h) = latest_hpp {
-                line_hpp_value = h;
-            }
+            line_hpp_value = crate::commands::costing::pick_cost(latest_hpp, line.hpp_value, item_cost);
         } else {
             // FIFO or LIFO
             let order_dir = if hpp_method == "lifo" { "DESC" } else { "ASC" };
@@ -329,11 +329,15 @@ pub async fn create_sale(
             let mut qty_to_consume = line.qty;
             let mut total_cost_for_line = 0.0;
 
+            // A layer received without a cost (opening stock) would otherwise sell at 0.
+            let zero_cost_fallback = crate::commands::costing::pick_cost(None, line.hpp_value, item_cost);
+
             for (layer_id, remaining, cost) in layers {
                 if qty_to_consume <= 0.0 { break; }
-                
+
                 let consume = if remaining > qty_to_consume { qty_to_consume } else { remaining };
-                total_cost_for_line += consume * cost;
+                let layer_cost = if cost > 0.0 { cost } else { zero_cost_fallback };
+                total_cost_for_line += consume * layer_cost;
                 qty_to_consume -= consume;
 
                 let _ = sqlx::query("UPDATE stock_ledger SET qty_consumed = qty_consumed + ? WHERE id = ?")
@@ -349,7 +353,7 @@ pub async fn create_sale(
                 .bind(&line.item_id)
                 .fetch_optional(&mut *tx).await.unwrap_or(None);
 
-                let fallback = ledger_fallback.unwrap_or(if line_hpp_value > 0.0 { line_hpp_value } else { 0.0 });
+                let fallback = crate::commands::costing::pick_cost(ledger_fallback, line.hpp_value, item_cost);
                 total_cost_for_line += qty_to_consume * fallback;
             }
 

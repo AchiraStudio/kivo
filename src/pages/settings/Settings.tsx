@@ -4,7 +4,7 @@ import {
   Building2, MapPin, Lock, Printer, Sliders, UserCheck, Download, Trash2, UploadCloud,
   DownloadCloud, ChevronDown, ChevronUp, Network, Link2, Flame, Activity, Plus,
   Eye, EyeOff, ExternalLink, Copy, CheckCheck, Server, Cloud, ShieldCheck,
-  ArrowUpCircle, Plug, Layers, Cpu
+  ArrowUpCircle, Plug, Layers, Cpu, MessageCircle
 } from 'lucide-react';
 import {
   optimizeDatabase, exportDatabase, getSettings, setSetting, getSyncStatus, SyncStatus,
@@ -23,6 +23,7 @@ import UserManagement from './UserManagement';
 import HardwareSettings from './HardwareSettings';
 import LanSyncSettings from './LanSyncSettings';
 import McpSettings from './McpSettings';
+import WhatsAppAccountsPanel from '../../components/whatsapp/WhatsAppAccountsPanel';
 import ConfirmModal from '../../components/ui/ConfirmModal';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
@@ -164,7 +165,7 @@ export default function Settings() {
   const [successMsg, setSuccessMsg] = useState('');
   const [configs, setConfigs] = useState<{ key: string; value: string; description?: string }[]>([]);
   const [saving, setSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState<'system' | 'users' | 'sync' | 'lan' | 'hardware' | 'mcp'>(() => {
+  const [activeTab, setActiveTab] = useState<'system' | 'users' | 'sync' | 'lan' | 'hardware' | 'mcp' | 'whatsapp'>(() => {
     if (can('settings.general')) return 'system';
     if (can('settings.lan')) return 'lan';
     if (can('settings.hardware')) return 'hardware';
@@ -658,7 +659,7 @@ export default function Settings() {
   );
   const memberConfigs = configs.filter(c => MEMBER_KEYS.includes(c.key));
 
-  type TabType = 'system' | 'hardware' | 'sync' | 'lan' | 'mcp' | 'users';
+  type TabType = 'system' | 'hardware' | 'sync' | 'lan' | 'mcp' | 'whatsapp' | 'users';
   type SyncSubTabType = 'connection' | 'manage';
 
   const settingTabs: TabItem<TabType>[] = [
@@ -666,6 +667,7 @@ export default function Settings() {
     ...(can('settings.hardware') ? [{ id: 'hardware' as TabType, label: 'Hardware POS', icon: Printer }] : []),
     ...(can('settings.database') ? [{ id: 'sync' as TabType, label: 'Cloud & Workspace', icon: Globe, badge: syncStatus?.pending_count ? syncStatus.pending_count : undefined }] : []),
     { id: 'lan' as TabType, label: 'Jaringan LAN', icon: Network },
+    { id: 'whatsapp' as TabType, label: 'WhatsApp', icon: MessageCircle },
     { id: 'mcp' as TabType, label: 'MCP & AI', icon: Cpu },
     ...((can('settings.users') || isAdmin) ? [{ id: 'users' as TabType, label: 'Pengguna', icon: UserCheck }] : []),
   ];
@@ -696,6 +698,8 @@ export default function Settings() {
         <UserManagement />
       ) : activeTab === 'lan' ? (
         <LanSyncSettings />
+      ) : activeTab === 'whatsapp' ? (
+        <WhatsAppAccountsPanel />
       ) : activeTab === 'mcp' ? (
         <McpSettings />
       ) : activeTab === 'sync' ? (

@@ -10,6 +10,7 @@ import {
   getItemsFiltered, Item, Customer, getSettings, kickCashDrawer, 
   resolveTierPrice, getCategories, Category 
 } from '../../lib/api';
+import { reportDrawerFailure } from '../../lib/hardwareErrors';
 import { applyDiscountsToCart } from '../../lib/discountEngine';
 import { useBarcodeScanner, playScanBeep } from '../../hooks/useBarcodeScanner';
 import { parseScan, toRegistrationCode } from '../../lib/barcode';
@@ -404,7 +405,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
           break;
         case 'F2':
           e.preventDefault();
-          kickCashDrawer().catch(err => console.error('Cash drawer kick failed:', err));
+          kickCashDrawer().catch(err => reportDrawerFailure(err));
           break;
         case 'F3':
           e.preventDefault();
@@ -726,10 +727,10 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
       setReceiptSaleId(saleId);
     } else {
       getSettings().then(settings => {
-        const pName = settings.find(s => s.key === 'printer_name')?.value;
-        if (pName) {
-          kickCashDrawer(pName).catch((err: unknown) => console.error("Drawer kick failed", err));
-        }
+        // Same switch the receipt path honors: "Buka laci otomatis" in Hardware settings.
+        if (settings.find(s => s.key === 'drawer_auto_open')?.value === 'false') return;
+        const pName = settings.find(s => s.key === 'printer_name')?.value || '';
+        kickCashDrawer(pName).catch((err: unknown) => reportDrawerFailure(err));
       }).catch(console.error);
     }
   };

@@ -57,7 +57,52 @@ pub async fn open_devtools(#[allow(unused_variables)] webview: tauri::WebviewWin
     Ok(())
 }
 
-/// Detect system printers via PowerShell (Windows) or lpstat (Linux/macOS)
+/// Turns PowerShell's `ConvertTo-Json` output into a list. PowerShell emits a bare object (not an
+/// array) when there is exactly one printer, and nothing at all when there are none.
+#[cfg(any(target_os = "windows", test))]
+fn parse_printer_json(raw: &str) -> Result<Vec<serde_json::Value>, String> {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return Ok(vec![]);
+    }
+    let json_val: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+        let preview: String = trimmed.chars().take(300).collect();
+        format!("JSON parse error: {} - raw: {}", e, preview)
+    })?;
+    Ok(match json_val {
+        serde_json::Value::Array(arr) => arr,
+        single => vec![single],
+    })
+}
+
+/// PowerShell fallback for printer detection (used only if the spooler query fails or is empty).
+#[cfg(target_os = "windows")]
+fn powershell_printers() -> Result<Vec<serde_json::Value>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    // `Get-Printer` has no `Default` property (selecting it always yielded null), so the default
+    // comes from Win32_Printer. UTF-8 output keeps accented printer names intact.
+    let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+        $def = (Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1).Name; \
+        Get-Printer | Select-Object Name, DriverName, PortName, PrinterStatus, \
+        @{Name='Default'; Expression={ $_.Name -eq $def }} | ConvertTo-Json -Depth 2";
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("tidak bisa menjalankan PowerShell: {}", e))?;
+
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    parse_printer_json(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Detect system printers: the Windows spooler directly (PowerShell as fallback), or lpstat on
+/// Linux/macOS.
 #[tauri::command]
 pub async fn list_printers() -> Result<Vec<serde_json::Value>, String> {
     #[cfg(target_os = "android")]
@@ -67,40 +112,36 @@ pub async fn list_printers() -> Result<Vec<serde_json::Value>, String> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::process::Command;
-
-        let output = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-Printer | Select-Object Name, DriverName, PortName, PrinterStatus, Default | ConvertTo-Json -Depth 2",
-            ])
-            .output()
-            .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("PowerShell error: {}", err));
+        // 1) Ask the Windows spooler directly. This is the same API printing uses, so if it can
+        //    list a printer it can print to it, and it needs no PowerShell or PrintManagement
+        //    module (missing on older Windows, blocked by some antivirus / policies).
+        let native = winspool::list_printers();
+        if let Ok(list) = &native {
+            if !list.is_empty() {
+                return Ok(list
+                    .iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "Name": p.name,
+                            "DriverName": p.driver,
+                            "PortName": p.port,
+                            "PrinterStatus": ui_printer_status(p.status),
+                            "Default": p.is_default,
+                        })
+                    })
+                    .collect());
+            }
         }
 
-        let raw = String::from_utf8_lossy(&output.stdout);
-        let trimmed = raw.trim();
-
-        if trimmed.is_empty() {
-            return Ok(vec![]);
+        // 2) Fall back to PowerShell, and if that fails too, report BOTH reasons.
+        match powershell_printers() {
+            Ok(list) if !list.is_empty() => Ok(list),
+            Ok(_) => native.map(|_| Vec::new()),
+            Err(ps_err) => match native {
+                Ok(_) => Ok(Vec::new()),
+                Err(native_err) => Err(format!("{}; PowerShell: {}", native_err, ps_err)),
+            },
         }
-
-        // PowerShell returns a single object (not array) if only 1 printer — normalize
-        let json_val: serde_json::Value = serde_json::from_str(trimmed)
-            .map_err(|e| format!("JSON parse error: {} - raw: {}", e, &trimmed[..trimmed.len().min(300)]))?;
-
-        let printers: Vec<serde_json::Value> = match json_val {
-            serde_json::Value::Array(arr) => arr,
-            single => vec![single],
-        };
-
-        Ok(printers)
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "android")))]
@@ -131,9 +172,30 @@ pub async fn list_printers() -> Result<Vec<serde_json::Value>, String> {
     }
 }
 
+/// Maps the Windows spooler status bit mask (PRINTER_STATUS_*) onto the small codes the UI
+/// understands: 0 ready, 1 printing, 4 offline/error, 8 paused.
+#[cfg(any(target_os = "windows", test))]
+fn ui_printer_status(status: u32) -> u32 {
+    const PAUSED: u32 = 0x0000_0001;
+    const ERROR: u32 = 0x0000_0002;
+    const PRINTING: u32 = 0x0000_0400;
+    const OFFLINE: u32 = 0x0000_0080;
+    const NOT_AVAILABLE: u32 = 0x0000_1000;
+    const NO_TONER_OR_PAPER_OUT: u32 = 0x0000_0010 | 0x0000_0040;
+    if status & (OFFLINE | ERROR | NOT_AVAILABLE | NO_TONER_OR_PAPER_OUT) != 0 {
+        4
+    } else if status & PAUSED != 0 {
+        8
+    } else if status & PRINTING != 0 {
+        1
+    } else {
+        0
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod winspool {
-    use std::ffi::CString;
+    use std::ffi::c_void;
     use std::ptr;
     use std::sync::Mutex;
     use lazy_static::lazy_static;
@@ -142,39 +204,160 @@ mod winspool {
         static ref SPOOLER_LOCK: Mutex<()> = Mutex::new(());
     }
 
+    // The Unicode (W) entry points are used throughout: the ANSI ones cannot even open a printer
+    // whose name contains a character outside the system code page.
     #[repr(C)]
-    struct DocInfoA {
-        p_doc_name: *const i8,
-        p_output_file: *const i8,
-        p_data_type: *const i8,
+    struct DocInfoW {
+        p_doc_name: *const u16,
+        p_output_file: *const u16,
+        p_data_type: *const u16,
+    }
+
+    /// PRINTER_INFO_2W, the layout `EnumPrintersW` fills in at level 2.
+    #[repr(C)]
+    struct PrinterInfo2W {
+        p_server_name: *const u16,
+        p_printer_name: *const u16,
+        p_share_name: *const u16,
+        p_port_name: *const u16,
+        p_driver_name: *const u16,
+        p_comment: *const u16,
+        p_location: *const u16,
+        p_dev_mode: *const c_void,
+        p_sep_file: *const u16,
+        p_print_processor: *const u16,
+        p_datatype: *const u16,
+        p_parameters: *const u16,
+        p_security_descriptor: *const c_void,
+        attributes: u32,
+        priority: u32,
+        default_priority: u32,
+        start_time: u32,
+        until_time: u32,
+        status: u32,
+        c_jobs: u32,
+        average_ppm: u32,
     }
 
     #[link(name = "winspool")]
     extern "system" {
-        fn OpenPrinterA(p_printer_name: *const i8, ph_printer: *mut usize, p_default: *const std::ffi::c_void) -> i32;
+        fn OpenPrinterW(p_printer_name: *const u16, ph_printer: *mut usize, p_default: *const c_void) -> i32;
         fn ClosePrinter(h_printer: usize) -> i32;
-        fn StartDocPrinterA(h_printer: usize, level: u32, p_doc_info: *const DocInfoA) -> u32;
+        fn StartDocPrinterW(h_printer: usize, level: u32, p_doc_info: *const DocInfoW) -> u32;
         fn EndDocPrinter(h_printer: usize) -> i32;
         fn StartPagePrinter(h_printer: usize) -> i32;
         fn EndPagePrinter(h_printer: usize) -> i32;
-        fn WritePrinter(h_printer: usize, p_buf: *const std::ffi::c_void, buf_size: u32, p_written: *mut u32) -> i32;
-        fn GetDefaultPrinterA(p_printer_name: *mut i8, pcch_buffer: *mut u32) -> i32;
+        fn WritePrinter(h_printer: usize, p_buf: *const c_void, buf_size: u32, p_written: *mut u32) -> i32;
+        fn GetDefaultPrinterW(p_printer_name: *mut u16, pcch_buffer: *mut u32) -> i32;
+        fn EnumPrintersW(
+            flags: u32,
+            name: *const u16,
+            level: u32,
+            p_printer_enum: *mut u8,
+            cb_buf: u32,
+            pcb_needed: *mut u32,
+            pc_returned: *mut u32,
+        ) -> i32;
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct NativePrinter {
+        pub name: String,
+        pub driver: String,
+        pub port: String,
+        pub status: u32,
+        pub is_default: bool,
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe fn from_wide(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    }
+
+    /// "(Windows error 5: Access is denied.)" so a failure says WHY, not just that it failed.
+    fn os_error() -> String {
+        let e = std::io::Error::last_os_error();
+        format!("Windows error {}: {}", e.raw_os_error().unwrap_or(0), e)
     }
 
     pub fn get_default_printer() -> Option<String> {
         let mut size: u32 = 0;
         unsafe {
-            GetDefaultPrinterA(ptr::null_mut(), &mut size);
+            GetDefaultPrinterW(ptr::null_mut(), &mut size);
             if size == 0 {
                 return None;
             }
-            let mut buf = vec![0u8; size as usize];
-            if GetDefaultPrinterA(buf.as_mut_ptr() as *mut i8, &mut size) != 0 {
-                let null_pos = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                return String::from_utf8(buf[..null_pos].to_vec()).ok();
+            let mut buf = vec![0u16; size as usize];
+            if GetDefaultPrinterW(buf.as_mut_ptr(), &mut size) != 0 {
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                return Some(String::from_utf16_lossy(&buf[..end]));
             }
         }
         None
+    }
+
+    /// Lists installed local and connected printers straight from the spooler, with no PowerShell
+    /// or PrintManagement module involved, so it also works on locked-down and older Windows.
+    pub fn list_printers() -> Result<Vec<NativePrinter>, String> {
+        const PRINTER_ENUM_LOCAL: u32 = 0x0000_0002;
+        const PRINTER_ENUM_CONNECTIONS: u32 = 0x0000_0004;
+        let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+        let default_name = get_default_printer();
+
+        unsafe {
+            let mut needed: u32 = 0;
+            let mut returned: u32 = 0;
+            // First call only measures: it "fails" with ERROR_INSUFFICIENT_BUFFER and sets `needed`.
+            EnumPrintersW(flags, ptr::null(), 2, ptr::null_mut(), 0, &mut needed, &mut returned);
+            if needed == 0 {
+                return Ok(Vec::new()); // spooler answered: there are no printers
+            }
+
+            // u64 backing store guarantees the 8-byte alignment PRINTER_INFO_2W needs.
+            let mut buf = vec![0u64; (needed as usize + 7) / 8];
+            if EnumPrintersW(flags, ptr::null(), 2, buf.as_mut_ptr() as *mut u8, needed, &mut needed, &mut returned) == 0 {
+                return Err(format!("Gagal membaca daftar printer ({})", os_error()));
+            }
+
+            let infos = std::slice::from_raw_parts(buf.as_ptr() as *const PrinterInfo2W, returned as usize);
+            Ok(infos
+                .iter()
+                .map(|i| {
+                    let name = from_wide(i.p_printer_name);
+                    NativePrinter {
+                        is_default: default_name.as_deref() == Some(name.as_str()),
+                        name,
+                        driver: from_wide(i.p_driver_name),
+                        port: from_wide(i.p_port_name),
+                        status: i.status,
+                    }
+                })
+                .collect())
+        }
+    }
+
+    /// Opens and immediately closes a printer without printing anything. Proves the name is valid
+    /// and the spooler lets us in.
+    pub fn can_open_printer(printer_name: &str) -> Result<(), String> {
+        let name = wide(printer_name);
+        let mut h: usize = 0;
+        unsafe {
+            if OpenPrinterW(name.as_ptr(), &mut h, ptr::null()) == 0 {
+                return Err(format!("Gagal membuka printer '{}' ({})", printer_name, os_error()));
+            }
+            ClosePrinter(h);
+        }
+        Ok(())
     }
 
     pub unsafe fn send_bytes_to_printer(printer_name: &str, bytes: &[u8], doc_title: &str) -> Result<(), String> {
@@ -186,43 +369,55 @@ mod winspool {
             printer_name.to_string()
         };
 
-        let c_printer_name = CString::new(resolved_name.as_str()).map_err(|e| e.to_string())?;
-        let c_doc_name = CString::new(doc_title).map_err(|e| e.to_string())?;
-        let c_data_type = CString::new("RAW").map_err(|e| e.to_string())?;
+        let w_printer_name = wide(&resolved_name);
+        let w_doc_name = wide(doc_title);
+        let w_data_type = wide("RAW");
 
         let mut h_printer: usize = 0;
-        if OpenPrinterA(c_printer_name.as_ptr(), &mut h_printer, ptr::null()) == 0 {
-            return Err(format!("Gagal membuka printer '{}' (Periksa kabel atau koneksi printer)", resolved_name));
+        if OpenPrinterW(w_printer_name.as_ptr(), &mut h_printer, ptr::null()) == 0 {
+            return Err(format!(
+                "Gagal membuka printer '{}' ({}). Periksa nama printer, kabel, dan apakah printer menyala.",
+                resolved_name,
+                os_error()
+            ));
         }
 
-        let doc_info = DocInfoA {
-            p_doc_name: c_doc_name.as_ptr(),
+        let doc_info = DocInfoW {
+            p_doc_name: w_doc_name.as_ptr(),
             p_output_file: ptr::null(),
-            p_data_type: c_data_type.as_ptr(),
+            p_data_type: w_data_type.as_ptr(),
         };
 
-        if StartDocPrinterA(h_printer, 1, &doc_info) == 0 {
+        if StartDocPrinterW(h_printer, 1, &doc_info) == 0 {
+            let why = os_error();
             ClosePrinter(h_printer);
-            return Err("Gagal memulai dokumen printer".to_string());
+            return Err(format!("Gagal memulai dokumen printer '{}' ({})", resolved_name, why));
         }
 
         if StartPagePrinter(h_printer) == 0 {
+            let why = os_error();
             EndDocPrinter(h_printer);
             ClosePrinter(h_printer);
-            return Err("Gagal memulai halaman printer".to_string());
+            return Err(format!("Gagal memulai halaman printer '{}' ({})", resolved_name, why));
         }
 
         let mut written: u32 = 0;
         let success = WritePrinter(h_printer, bytes.as_ptr() as *const _, bytes.len() as u32, &mut written);
+        let write_error = if success == 0 { Some(os_error()) } else { None };
 
         EndPagePrinter(h_printer);
         EndDocPrinter(h_printer);
         ClosePrinter(h_printer);
 
-        if success == 0 || written == 0 {
-            Err("Gagal mengirim perintah byte ke printer".to_string())
-        } else {
-            Ok(())
+        match write_error {
+            Some(why) => Err(format!("Gagal mengirim data ke printer '{}' ({})", resolved_name, why)),
+            None if written as usize != bytes.len() => Err(format!(
+                "Data terkirim sebagian ke printer '{}' ({} dari {} byte)",
+                resolved_name,
+                written,
+                bytes.len()
+            )),
+            None => Ok(()),
         }
     }
 }
@@ -340,6 +535,106 @@ pub async fn print_raw_receipt(printer_name: String, bytes: Vec<u8>) -> Result<S
             Ok("Print job sent!".to_string())
         } else {
             Err(String::from_utf8_lossy(&output.stderr).to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_printer_json;
+
+    #[test]
+    fn no_printers_is_an_empty_list_not_an_error() {
+        assert!(parse_printer_json("").unwrap().is_empty());
+        assert!(parse_printer_json("  \r\n ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_single_printer_arrives_as_a_bare_object() {
+        let raw = r#"{"Name":"TP806","DriverName":"TP806","PortName":"USB002","PrinterStatus":0,"Default":true}"#;
+        let printers = parse_printer_json(raw).unwrap();
+        assert_eq!(printers.len(), 1);
+        assert_eq!(printers[0]["Name"], "TP806");
+        assert_eq!(printers[0]["Default"], true);
+    }
+
+    #[test]
+    fn several_printers_keep_their_default_flag() {
+        let raw = r#"[
+            {"Name":"TP806","PortName":"USB002","PrinterStatus":0,"Default":true},
+            {"Name":"Microsoft Print to PDF","PortName":"PORTPROMPT:","PrinterStatus":0,"Default":false}
+        ]"#;
+        let printers = parse_printer_json(raw).unwrap();
+        let defaults: Vec<&str> = printers
+            .iter()
+            .filter(|p| p["Default"] == true)
+            .map(|p| p["Name"].as_str().unwrap())
+            .collect();
+        assert_eq!(defaults, vec!["TP806"]);
+    }
+
+    #[test]
+    fn a_utf8_byte_order_mark_does_not_break_parsing() {
+        let raw = "\u{feff}[{\"Name\":\"Kasir \u{e9}\",\"Default\":false}]";
+        assert_eq!(parse_printer_json(raw).unwrap()[0]["Name"], "Kasir \u{e9}");
+    }
+
+    #[test]
+    fn garbage_output_reports_a_readable_error() {
+        let err = parse_printer_json("Get-Printer : The spooler service is not running").unwrap_err();
+        assert!(err.contains("JSON parse error"));
+    }
+
+    #[test]
+    fn spooler_status_bits_map_to_the_codes_the_ui_shows() {
+        use super::ui_printer_status;
+        assert_eq!(ui_printer_status(0), 0); // ready
+        assert_eq!(ui_printer_status(0x400), 1); // printing
+        assert_eq!(ui_printer_status(0x80), 4); // offline
+        assert_eq!(ui_printer_status(0x2), 4); // error
+        assert_eq!(ui_printer_status(0x10), 4); // out of paper
+        assert_eq!(ui_printer_status(0x1), 8); // paused
+        // Offline wins over printing: a dead printer must not look busy.
+        assert_eq!(ui_printer_status(0x80 | 0x400), 4);
+    }
+
+    /// Runs the real spooler query on the machine running the tests. It asserts only things that
+    /// hold on any Windows PC, including one with no printers at all.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn native_spooler_listing_is_sane() {
+        let printers = super::winspool::list_printers().expect("spooler enumeration should not fail");
+        assert!(printers.iter().all(|p| !p.name.is_empty()), "every printer has a name");
+        assert!(printers.iter().filter(|p| p.is_default).count() <= 1, "at most one default");
+        if let Some(default) = super::winspool::get_default_printer() {
+            assert!(
+                printers.iter().any(|p| p.name == default && p.is_default),
+                "the Windows default printer must be listed and flagged"
+            );
+        }
+    }
+
+    /// Diagnostic, not part of the normal run:
+    /// `cargo test --lib native_printer_report -- --ignored --nocapture`
+    /// Lists printers and opens/closes each one. It never prints and never pulses the drawer.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore]
+    fn native_printer_report() {
+        for p in super::winspool::list_printers().expect("enumeration") {
+            let open = super::winspool::can_open_printer(&p.name);
+            println!(
+                "{:<28} port={:<12} driver={:<22} status={} default={} open={}",
+                p.name,
+                p.port,
+                p.driver,
+                super::ui_printer_status(p.status),
+                p.is_default,
+                match open {
+                    Ok(()) => "ok".to_string(),
+                    Err(e) => e,
+                }
+            );
         }
     }
 }

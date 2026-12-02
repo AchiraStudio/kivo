@@ -29,7 +29,7 @@ pub async fn get_items_filtered(
                (SELECT id FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_id,
                (SELECT unit_name FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_name,
                (SELECT name FROM categories WHERE id = items.category_id) as category_name,
-               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), 0.0) as avg_hpp,
+               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), NULLIF(items.cost_price, 0.0), 0.0) as avg_hpp,
                COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
         FROM items WHERE 1=1
     "#,
@@ -159,7 +159,7 @@ pub async fn get_item(id: String, state: State<'_, AppState>) -> Result<ItemDeta
                (SELECT id FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_id,
                (SELECT unit_name FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_name,
                (SELECT name FROM categories WHERE id = items.category_id) as category_name,
-               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), 0.0) as avg_hpp,
+               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), NULLIF(items.cost_price, 0.0), 0.0) as avg_hpp,
                COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
         FROM items WHERE id = ?
     "#;
@@ -448,7 +448,7 @@ async fn get_item_by_id(id: &str, state: &State<'_, AppState>) -> Result<Item, S
                (SELECT id FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_id,
                (SELECT unit_name FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_name,
                (SELECT name FROM categories WHERE id = items.category_id) as category_name,
-               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), 0.0) as avg_hpp,
+               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), NULLIF(items.cost_price, 0.0), 0.0) as avg_hpp,
                COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
         FROM items WHERE id = ?
     "#;

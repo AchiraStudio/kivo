@@ -132,12 +132,15 @@ pub async fn receive_goods(
             .bind(&line.item_id).bind(&branch_id).bind(&line.unit_id)
             .fetch_one(&mut *tx).await.unwrap_or((0.0, 0.0));
 
-            if current_qty + line.qty_received > 0.0 {
-                (current_qty * last_hpp + line.qty_received * line.price_per_unit)
-                    / (current_qty + line.qty_received)
-            } else {
-                line.price_per_unit
-            }
+            // Stock that arrived without a cost (opening stock) is valued at the item's cost price,
+            // not at 0, so receiving a purchase no longer dilutes the average. Oversold (negative)
+            // stock is ignored instead of counting as negative weight.
+            let basis = crate::commands::costing::pick_cost(
+                Some(last_hpp),
+                0.0,
+                crate::commands::costing::item_cost_price(&mut *tx, &line.item_id).await,
+            );
+            crate::commands::costing::moving_average(current_qty, basis, line.qty_received, line.price_per_unit)
         } else {
             line.price_per_unit
         };
@@ -154,6 +157,10 @@ pub async fn receive_goods(
         .bind(&ledger_id).bind(&line.item_id).bind(&line.unit_id).bind(&branch_id).bind(line.qty_received)
         .bind(&purchase_id).bind(new_hpp).bind(&line.expiry_date).bind(&line.batch_no).bind(&notes)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+
+        // Put the resulting cost on the item too: the item list, item detail and POS read
+        // items.cost_price, so without this a finished purchase still showed HPP 0 on screen.
+        crate::commands::costing::record_purchase_cost(&mut *tx, &line.item_id, &line.unit_id, new_hpp).await;
 
         if let Some(ref po_line_id) = line.po_line_id {
             sqlx::query("UPDATE po_lines SET qty_received = qty_received + ? WHERE id = ?")
@@ -268,12 +275,15 @@ pub async fn receive_goods_direct(
             .bind(&line.item_id).bind(&branch_id).bind(&line.unit_id)
             .fetch_one(&mut *tx).await.unwrap_or((0.0, 0.0));
 
-            if current_qty + line.qty_received > 0.0 {
-                (current_qty * last_hpp + line.qty_received * line.price_per_unit)
-                    / (current_qty + line.qty_received)
-            } else {
-                line.price_per_unit
-            }
+            // Stock that arrived without a cost (opening stock) is valued at the item's cost price,
+            // not at 0, so receiving a purchase no longer dilutes the average. Oversold (negative)
+            // stock is ignored instead of counting as negative weight.
+            let basis = crate::commands::costing::pick_cost(
+                Some(last_hpp),
+                0.0,
+                crate::commands::costing::item_cost_price(&mut *tx, &line.item_id).await,
+            );
+            crate::commands::costing::moving_average(current_qty, basis, line.qty_received, line.price_per_unit)
         } else {
             line.price_per_unit
         };
@@ -290,6 +300,10 @@ pub async fn receive_goods_direct(
         .bind(&ledger_id).bind(&line.item_id).bind(&line.unit_id).bind(&branch_id).bind(line.qty_received)
         .bind(&purchase_id).bind(new_hpp).bind(&line.expiry_date).bind(&line.batch_no).bind(&notes)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+
+        // Put the resulting cost on the item too: the item list, item detail and POS read
+        // items.cost_price, so without this a finished purchase still showed HPP 0 on screen.
+        crate::commands::costing::record_purchase_cost(&mut *tx, &line.item_id, &line.unit_id, new_hpp).await;
     }
 
     let inv_account_id: Option<String> = sqlx::query_scalar("SELECT id FROM accounts WHERE code = '1-1200'")

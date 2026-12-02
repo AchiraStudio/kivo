@@ -43,6 +43,40 @@ pub async fn establish_connection(app_handle: &tauri::AppHandle) -> Result<Sqlit
     Ok(pool)
 }
 
+/// Starts the database, trying again a few times before giving up.
+///
+/// Right after a launch or an app update the database file can be briefly busy or locked (the
+/// previous process still shutting down, the write-ahead log being recovered, storage waking up).
+/// One such blip used to be fatal at startup: the app closed instantly with no message.
+pub async fn establish_connection_with_retry(app_handle: &tauri::AppHandle) -> Result<SqlitePool, String> {
+    retry_with_backoff(&[400, 1200, 2500], || establish_connection(app_handle)).await
+}
+
+pub(crate) async fn retry_with_backoff<T, F, Fut>(delays_ms: &[u64], mut op: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut last_error = match op().await {
+        Ok(value) => return Ok(value),
+        Err(e) => e,
+    };
+    for (attempt, delay) in delays_ms.iter().enumerate() {
+        eprintln!(
+            "⚠️ Database start failed (attempt {}), retrying in {} ms: {}",
+            attempt + 1,
+            delay,
+            last_error
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(*delay)).await;
+        match op().await {
+            Ok(value) => return Ok(value),
+            Err(e) => last_error = e,
+        }
+    }
+    Err(last_error)
+}
+
 async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
     // Acquire a single dedicated connection for all migration steps.
     // This ensures PRAGMA foreign_keys = OFF is consistently respected across all DDL statements
@@ -252,4 +286,45 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
         statements.push(stmt);
     }
     statements
+}
+#[cfg(test)]
+mod tests {
+    use super::retry_with_backoff;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn succeeds_immediately_without_retrying() {
+        let calls = AtomicUsize::new(0);
+        let result = retry_with_backoff(&[0, 0], || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, String>("ok")
+        })
+        .await;
+        assert_eq!(result, Ok("ok"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_transient_failure_is_retried_until_it_works() {
+        let calls = AtomicUsize::new(0);
+        let result = retry_with_backoff(&[0, 0, 0], || async {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n < 3 { Err(format!("database is locked ({n})")) } else { Ok(n) }
+        })
+        .await;
+        assert_eq!(result, Ok(3));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_permanent_failure_gives_up_and_reports_the_last_error() {
+        let calls = AtomicUsize::new(0);
+        let result: Result<(), String> = retry_with_backoff(&[0, 0], || async {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Err(format!("disk full ({n})"))
+        })
+        .await;
+        assert_eq!(result, Err("disk full (3)".to_string()));
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "first try plus one per delay");
+    }
 }

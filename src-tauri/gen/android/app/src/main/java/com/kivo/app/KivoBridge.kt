@@ -1,5 +1,6 @@
 package com.kivo.app
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -57,6 +58,65 @@ class KivoBridge(private val context: Context, private val webView: WebView) {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Opens a WhatsApp chat in a specific app. [pkg] is "" to let Android decide, or the regular
+     * WhatsApp / WhatsApp Business package. A link alone cannot choose the sender: the account
+     * signed in to the chosen app is the one that sends, so picking the app picks the number.
+     * Returns false when the number is invalid or the requested app is not installed.
+     */
+    @JavascriptInterface
+    fun openWhatsApp(phone: String, text: String, pkg: String): Boolean {
+        if (!PHONE_PATTERN.matches(phone)) return false
+        if (pkg.isNotEmpty() && pkg !in WHATSAPP_PACKAGES.values) return false
+        if (pkg.isNotEmpty() && !isInstalled(pkg)) return false
+
+        val encoded = if (text.isEmpty()) "" else Uri.encode(text)
+        val query = { first: Char -> if (encoded.isEmpty()) "" else "${first}text=$encoded" }
+        // Several equivalent links: with a fixed app, a link form that app does not claim would
+        // fail even though the app is installed, so fall through to the next form instead.
+        val candidates = if (pkg.isEmpty()) {
+            listOf("https://wa.me/$phone${query('?')}")
+        } else {
+            listOf(
+                "https://wa.me/$phone${query('?')}",
+                "https://api.whatsapp.com/send?phone=$phone${query('&')}",
+                "whatsapp://send?phone=$phone${query('&')}"
+            )
+        }
+
+        for (url in candidates) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (pkg.isNotEmpty()) intent.setPackage(pkg)
+                context.startActivity(intent)
+                return true
+            } catch (e: ActivityNotFoundException) {
+                continue // this app does not handle this link form: try the next
+            } catch (e: Exception) {
+                return false
+            }
+        }
+        return false
+    }
+
+    /** JSON like {"app":true,"business":false}: which WhatsApp apps are installed on this phone. */
+    @JavascriptInterface
+    fun getWhatsAppApps(): String {
+        val json = JSONObject()
+        for ((key, pkg) in WHATSAPP_PACKAGES) json.put(key, isInstalled(pkg))
+        return json.toString()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isInstalled(pkg: String): Boolean {
+        return try {
+            context.packageManager.getPackageInfo(pkg, 0)
+            true
+        } catch (e: PackageManager.NameNotFoundException) {
             false
         }
     }
@@ -218,6 +278,11 @@ class KivoBridge(private val context: Context, private val webView: WebView) {
 
     companion object {
         private const val ALLOWED_PREFIX = "https://github.com/AchiraStudio/kivo/releases/download/"
+        private val PHONE_PATTERN = Regex("\\d{8,15}")
+        private val WHATSAPP_PACKAGES = mapOf(
+            "app" to "com.whatsapp",
+            "business" to "com.whatsapp.w4b"
+        )
         private val EXTERNAL_PREFIXES = listOf(
             "tel:",
             "sms:",

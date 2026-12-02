@@ -4,12 +4,15 @@ import Modal from './Modal';
 import Button from './Button';
 import { playScanBeep } from '../../hooks/useBarcodeScanner';
 import { createFrameDecoder, FrameDecoder } from '../../lib/cameraDecoder';
+import { isMobilePlatform } from '../../lib/runtime';
 
 interface BarcodeCameraModalProps {
   isOpen: boolean;
   onClose: () => void;
   onDetected: (barcode: string) => void;
   title?: string;
+  /** "qr" shows a square aiming frame; "barcode" (default) shows a wide one for 1D codes. */
+  variant?: 'barcode' | 'qr';
 }
 
 export default function BarcodeCameraModal({
@@ -17,7 +20,10 @@ export default function BarcodeCameraModal({
   onClose,
   onDetected,
   title = 'Scan Barcode',
+  variant = 'barcode',
 }: BarcodeCameraModalProps) {
+  // On a phone the camera takes the whole screen; a small 16:9 strip is too tiny to aim at a QR code.
+  const fullscreen = isMobilePlatform();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
@@ -47,13 +53,27 @@ export default function BarcodeCameraModal({
       }
 
       try {
+        // Ask for HD: some Android WebViews otherwise hand back 640x480, which is too coarse to
+        // decode a QR code held at a normal distance. "ideal" never fails on weaker cameras.
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
           audio: false,
         });
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
+        }
+        // Keep the picture sharp while the user moves the phone. Unsupported cameras just ignore it.
+        try {
+          await stream
+            .getVideoTracks()[0]
+            ?.applyConstraints({ advanced: [{ focusMode: 'continuous' }] } as unknown as MediaTrackConstraints);
+        } catch {
+          // Autofocus control is optional
         }
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -119,17 +139,25 @@ export default function BarcodeCameraModal({
       isOpen={isOpen}
       onClose={onClose}
       title={title}
-      subtitle="Arahkan kamera ke barcode atau gunakan scanner USB/Bluetooth"
+      subtitle={
+        variant === 'qr'
+          ? 'Dekatkan QR code ke dalam kotak hingga terbaca otomatis'
+          : 'Arahkan kamera ke barcode atau gunakan scanner USB/Bluetooth'
+      }
       icon={ScanBarcode}
-      size="md"
+      size={fullscreen ? 'full' : '2xl'}
       footer={
-        <Button variant="outline" size="sm" onClick={onClose}>
+        <Button variant="outline" size={fullscreen ? 'md' : 'sm'} onClick={onClose}>
           Tutup
         </Button>
       }
     >
-      <div className="space-y-4">
-        <div className="relative rounded-xl overflow-hidden bg-black border border-line aspect-video flex items-center justify-center">
+      <div className={`flex flex-col gap-4 ${fullscreen ? 'h-full' : ''}`}>
+        <div
+          className={`relative rounded-xl overflow-hidden bg-black border border-line flex items-center justify-center ${
+            fullscreen ? 'flex-1 min-h-[16rem]' : 'aspect-[4/3]'
+          }`}
+        >
           {cameraError ? (
             <div className="p-6 text-center text-xs text-white/80 space-y-2">
               <Camera size={24} className="mx-auto text-white/60" />
@@ -144,7 +172,12 @@ export default function BarcodeCameraModal({
                 className="w-full h-full object-cover"
               />
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div className="w-3/4 h-24 rounded-lg border-2 border-primary" />
+                {/* The huge shadow dims everything outside the frame; the container clips it. */}
+                <div
+                  className={`rounded-2xl border-2 border-primary shadow-[0_0_0_9999px_rgba(0,0,0,0.4)] ${
+                    variant === 'qr' ? 'aspect-square w-[72%] max-w-[26rem]' : 'w-[88%] h-32'
+                  }`}
+                />
               </div>
             </>
           )}
@@ -163,7 +196,8 @@ export default function BarcodeCameraModal({
             value={manualCode}
             onChange={(e) => setManualCode(e.target.value)}
             placeholder="Scan USB atau ketik barcode lalu Enter..."
-            autoFocus
+            // A phone keyboard popping up would squeeze the camera view; USB scanners only exist on desktop.
+            autoFocus={!fullscreen}
             className="flex-1 h-9 px-3 rounded-lg bg-input border border-line text-sm text-heading font-mono focus:outline-none focus:border-primary"
           />
           <Button type="submit" variant="primary" size="sm">

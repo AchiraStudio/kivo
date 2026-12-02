@@ -19,16 +19,21 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
-            let pool = match tauri::async_runtime::block_on(db::connection::establish_connection(&handle)) {
+            // From here on every Rust panic is written to crash.log, which the app shows on the
+            // next launch. Without this a crash on a phone left no trace anyone could read.
+            if let Some(path) = commands::crashlog::log_path(&handle) {
+                commands::crashlog::install_panic_hook(path);
+            }
+            // Retries a few times: a briefly locked database right after launch or an update used
+            // to close the app instantly.
+            let pool = match tauri::async_runtime::block_on(db::connection::establish_connection_with_retry(&handle)) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("❌ DATABASE FATAL ERROR: {}", e);
-                    if let Ok(app_dir) = handle.path().app_data_dir() {
-                        let _ = std::fs::create_dir_all(&app_dir);
-                        let crash_log = app_dir.join("crash.log");
+                    if let Some(crash_log) = commands::crashlog::log_path(&handle) {
                         let timestamp = chrono::Local::now().to_rfc3339();
-                        let msg = format!("[{}] DATABASE FATAL ERROR:\n{}\n\n", timestamp, e);
-                        let _ = std::fs::write(&crash_log, msg);
+                        let msg = format!("[{}] DATABASE FATAL ERROR (after retries):\n{}\n", timestamp, e);
+                        commands::crashlog::append_entry(&crash_log, &msg);
                     }
                     if let Some(appdata) = std::env::var_os("APPDATA") {
                         let _ = std::fs::write(
@@ -106,6 +111,10 @@ pub fn run() {
             commands::masters::get_banks,
             commands::masters::get_settings,
             commands::masters::set_setting,
+            commands::whatsapp::open_whatsapp,
+            commands::whatsapp::get_whatsapp_capabilities,
+            commands::crashlog::get_crash_log,
+            commands::crashlog::clear_crash_log,
             commands::items::get_items_filtered,
             commands::items::get_item,
             commands::items::add_item,

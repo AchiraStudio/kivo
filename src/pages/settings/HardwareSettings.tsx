@@ -81,10 +81,17 @@ export default function HardwareSettings() {
     setPrintersLoading(true);
     setPrintersError('');
     try {
+      // Keep the reason a detection failed. Swallowing it turned every cause (blocked PowerShell,
+      // unreachable host, spooler stopped) into the same unexplained "no printers detected".
+      let listFailure = '';
       const [printers, lan] = await Promise.all([
-        listPrinters().catch(() => []),
+        listPrinters().catch((e: any) => {
+          listFailure = e?.message || String(e);
+          return [] as DetectedPrinterInfo[];
+        }),
         getLanStatus().catch(() => null),
       ]);
+      if (listFailure) setPrintersError(`Printer tidak terdeteksi: ${listFailure}`);
 
       setLanStatus(lan);
 
@@ -295,7 +302,8 @@ export default function HardwareSettings() {
                 </div>
               ) : detectedPrinters.length === 0 && !printersLoading ? (
                 <div className="p-3 bg-muted/50 border border-line rounded-lg text-xs text-dim flex items-center gap-2">
-                  <WifiOff size={14} className="shrink-0" /> Tidak ada printer terdeteksi. Klik Pindai.
+                  <WifiOff size={14} className="shrink-0" /> Windows tidak melaporkan printer apa pun. Pastikan printer menyala dan
+                  terpasang, lalu klik Pindai, atau ketik namanya di bawah.
                 </div>
               ) : (
                 <Select
@@ -311,6 +319,22 @@ export default function HardwareSettings() {
                   ))}
                 </Select>
               )}
+
+              {/* Printing only needs the exact Windows printer name, so detection failing must not
+                  block it. The name is shown in Windows > Printers & scanners. */}
+              <div className="pt-1.5">
+                <label htmlFor="printer-manual-name" className="block text-[11px] font-semibold text-dim mb-1">
+                  Atau ketik nama printer secara manual
+                </label>
+                <input
+                  id="printer-manual-name"
+                  type="text"
+                  value={selectedPrinter}
+                  onChange={e => setSelectedPrinter(e.target.value)}
+                  placeholder="Contoh: TP806 (sama persis dengan nama di Windows)"
+                  className="w-full h-9 bg-input border border-line rounded-lg px-3 text-sm text-heading placeholder:text-dim focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
+                />
+              </div>
 
               {selectedPrinterPort && (
                 <p className="text-xs text-dim">

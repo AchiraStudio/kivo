@@ -389,6 +389,16 @@ export default function DirectReceiveModal({
       return toast.info('Pilih minimal satu barang dengan jumlah lebih dari 0.');
     }
 
+    // A line received at price 0 makes that item's HPP 0 everywhere. Refuse it instead of
+    // quietly recording it.
+    const unpriced = validLines.filter((l) => !(Number(l.price_per_unit) > 0));
+    if (unpriced.length > 0) {
+      return toast.error(
+        'Harga beli belum diisi',
+        `${unpriced.length} barang masih berharga 0. Isi harga belinya agar HPP tidak menjadi 0.`,
+      );
+    }
+
     setIsSubmitting(true);
     try {
       const payload: ReceiveLineInput[] = validLines.map((l) => ({

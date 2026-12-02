@@ -8,6 +8,7 @@ import {
   LogOut,
   QrCode,
   MessageSquare,
+  MessageCircle,
   ArrowUpCircle,
   Server,
   type LucideIcon,
@@ -18,6 +19,7 @@ import { usePermissions } from '../../lib/permissions';
 import { useUpdaterStore } from '../../store/UpdaterStore';
 import { getHostUrl, isRemoteClient, isMobileTauri } from '../../lib/runtime';
 import Sheet from '../ui/Sheet';
+import { useWhatsAppChooser } from '../whatsapp/startChat';
 
 interface MobileMenuDrawerProps {
   isOpen: boolean;
@@ -156,6 +158,16 @@ export default function MobileMenuDrawer({
             Kivo AI
           </button>
         )}
+
+        {/* Per-device and open to everyone: a cashier needs this on their own phone without Settings access. */}
+        <button
+          type="button"
+          onClick={run(() => useWhatsAppChooser.getState().openSettings())}
+          className="w-full min-h-[52px] flex items-center gap-3 px-4 rounded-2xl border border-line bg-card text-sm font-bold text-heading cursor-pointer active:bg-muted"
+        >
+          <MessageCircle size={19} strokeWidth={1.8} className="text-primary" />
+          Akun WhatsApp
+        </button>
 
         {remote ? (
           <div className="flex items-center gap-3 px-4 min-h-[52px] rounded-2xl border border-line bg-card">
