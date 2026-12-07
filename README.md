@@ -188,7 +188,8 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 | **Autentikasi** | `Authorization: Bearer kivo_mcp_...` |
 | **Jangkauan** | Hanya `127.0.0.1` (tidak dapat diakses dari perangkat lain) |
 | **Platform** | Aplikasi desktop (tidak aktif di Android/iOS) |
-| **Jumlah tool** | 40 tool, dengan anotasi *read-only* / *destructive* |
+| **Jumlah tool** | 57 tool, dengan anotasi *read-only* / *destructive* |
+| **Petunjuk untuk AI** | Dikirim di respons `initialize` (field `instructions`) dan tersedia sebagai resource `kivo://docs/instructions` — berisi aturan bisnis: mata uang, `cost_price` vs `avg_hpp`, model harga/satuan/tier, alur `bulk_update_items` + `dry_run`. Sumber: [`mcp_instructions.md`](src-tauri/src/commands/mcp_instructions.md) |
 
 ### Cara Menghubungkan
 1. Jalankan Kivo desktop (`npm run tauri dev` atau aplikasi terinstal). Server aktif otomatis.

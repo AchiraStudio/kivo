@@ -172,6 +172,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
         (include_str!("./migrations/059_disable_auto_connect.sql"), 59),
         (include_str!("./migrations/060_disable_network_sync_defaults.sql"), 60),
         (include_str!("./migrations/061_member_health.sql"), 61),
+        (include_str!("./migrations/062_perf_indexes_and_tier_updated_by.sql"), 62),
     ];
 
     for (sql, version) in migrations {
@@ -248,7 +249,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
     Ok(())
 }
 
-fn split_sql_statements(sql: &str) -> Vec<String> {
+pub(crate) fn split_sql_statements(sql: &str) -> Vec<String> {
     let mut statements = Vec::new();
     let mut current = String::new();
     let mut in_begin_end = 0;

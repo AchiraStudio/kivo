@@ -19,44 +19,58 @@ pub async fn get_items_filtered(
     sort_order: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<PaginatedItems, String> {
+    get_items_page(
+        &state.db_pool,
+        search,
+        category_id,
+        brand_id,
+        active_only,
+        page,
+        per_page,
+        sort_by,
+        sort_order,
+    )
+    .await
+}
+
+/// Pool-based core of `get_items_filtered` (also used by the MCP server and the tests).
+pub async fn get_items_page(
+    pool: &sqlx::SqlitePool,
+    search: Option<String>,
+    category_id: Option<String>,
+    brand_id: Option<String>,
+    active_only: bool,
+    page: i64,
+    per_page: i64,
+    sort_by: Option<String>,
+    sort_order: Option<String>,
+) -> Result<PaginatedItems, String> {
+    let page = page.max(1);
+    let per_page = per_page.max(1);
     let offset = (page - 1) * per_page;
 
-    // Base queries
-    let mut query_str = String::from(
-        r#"
-        SELECT items.*, 
-               (SELECT price FROM item_prices WHERE item_id = items.id AND customer_tier = 'regular' LIMIT 1) as price,
-               (SELECT id FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_id,
-               (SELECT unit_name FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_name,
-               (SELECT name FROM categories WHERE id = items.category_id) as category_name,
-               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), NULLIF(items.cost_price, 0.0), 0.0) as avg_hpp,
-               COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
-        FROM items WHERE 1=1
-    "#,
-    );
-    let mut count_str = String::from("SELECT COUNT(*) FROM items WHERE 1=1");
+    // Filters are applied to the bare `items` table first and the page is cut (ORDER BY + LIMIT)
+    // inside a subquery. The expensive per-row subqueries (price, HPP, stock) in the outer SELECT
+    // then run only for the rows of the requested page instead of for every matching item.
+    let mut where_str = String::from(" WHERE 1=1");
 
     if active_only {
-        query_str.push_str(" AND is_active = 1");
-        count_str.push_str(" AND is_active = 1");
+        where_str.push_str(" AND is_active = 1");
     }
 
-    if let Some(_) = category_id {
-        query_str.push_str(" AND category_id = ?");
-        count_str.push_str(" AND category_id = ?");
+    if category_id.is_some() {
+        where_str.push_str(" AND category_id = ?");
     }
 
-    if let Some(_) = brand_id {
-        query_str.push_str(" AND brand_id = ?");
-        count_str.push_str(" AND brand_id = ?");
+    if brand_id.is_some() {
+        where_str.push_str(" AND brand_id = ?");
     }
 
     if let Some(ref s) = search {
         if !s.trim().is_empty() {
-            let search_clause =
-                " AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR generic_name LIKE ?)";
-            query_str.push_str(search_clause);
-            count_str.push_str(search_clause);
+            where_str.push_str(
+                " AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR generic_name LIKE ?)",
+            );
         }
     }
 
@@ -65,20 +79,50 @@ pub async fn get_items_filtered(
         _ => "ASC",
     };
 
-    let order_clause = match sort_by.as_deref().map(|s| s.to_lowercase()).as_deref() {
-        Some("category") | Some("category_name") => format!(
-            "ORDER BY (SELECT name FROM categories WHERE id = items.category_id) {}, name ASC",
-            order_dir
+    // (inner order: runs on raw `items` rows, outer order: re-sorts the page using SELECT aliases)
+    let price_sub =
+        "(SELECT price FROM item_prices WHERE item_id = items.id AND customer_tier = 'regular' LIMIT 1)";
+    let category_sub = "(SELECT name FROM categories WHERE id = items.category_id)";
+    let (inner_order, outer_order) = match sort_by.as_deref().map(|s| s.to_lowercase()).as_deref() {
+        Some("category") | Some("category_name") => (
+            format!("ORDER BY {} {}, name ASC", category_sub, order_dir),
+            format!("ORDER BY category_name {}, name ASC", order_dir),
         ),
-        Some("sku") => format!("ORDER BY sku {}, name ASC", order_dir),
-        Some("price") => format!("ORDER BY price {}, name ASC", order_dir),
-        _ => format!("ORDER BY name {}", order_dir),
+        Some("sku") => (
+            format!("ORDER BY sku {}, name ASC", order_dir),
+            format!("ORDER BY sku {}, name ASC", order_dir),
+        ),
+        Some("price") => (
+            format!("ORDER BY {} {}, name ASC", price_sub, order_dir),
+            format!("ORDER BY price {}, name ASC", order_dir),
+        ),
+        _ => (
+            format!("ORDER BY name {}", order_dir),
+            format!("ORDER BY name {}", order_dir),
+        ),
     };
 
-    query_str.push_str(&format!(
-        " {} LIMIT {} OFFSET {}",
-        order_clause, per_page, offset
-    ));
+    let query_str = format!(
+        r#"
+        SELECT items.*,
+               {price_sub} as price,
+               (SELECT id FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_id,
+               (SELECT unit_name FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_name,
+               {category_sub} as category_name,
+               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), NULLIF(items.cost_price, 0.0), 0.0) as avg_hpp,
+               COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
+        FROM (SELECT * FROM items{where_str} {inner_order} LIMIT {per_page} OFFSET {offset}) AS items
+        {outer_order}
+        "#,
+        price_sub = price_sub,
+        category_sub = category_sub,
+        where_str = where_str,
+        inner_order = inner_order,
+        per_page = per_page,
+        offset = offset,
+        outer_order = outer_order,
+    );
+    let count_str = format!("SELECT COUNT(*) FROM items{}", where_str);
 
     // Build the execution queries dynamically
     let mut query = sqlx::query_as::<_, Item>(&query_str);
@@ -114,7 +158,7 @@ pub async fn get_items_filtered(
     }
 
     let mut items = query
-        .fetch_all(&state.db_pool)
+        .fetch_all(pool)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -129,7 +173,7 @@ pub async fn get_items_filtered(
         for id in &item_ids {
             tiers_query = tiers_query.bind(id);
         }
-        let all_tiers = tiers_query.fetch_all(&state.db_pool).await.unwrap_or_default();
+        let all_tiers = tiers_query.fetch_all(pool).await.unwrap_or_default();
 
         let mut tiers_map: std::collections::HashMap<String, Vec<crate::db::models::item::ItemPriceTier>> = std::collections::HashMap::new();
         for tier in all_tiers {
@@ -142,7 +186,7 @@ pub async fn get_items_filtered(
         }
     }
 
-    let total = count_query.fetch_one(&state.db_pool).await.unwrap_or(0);
+    let total = count_query.fetch_one(pool).await.unwrap_or(0);
 
     Ok(PaginatedItems {
         items,
@@ -163,7 +207,7 @@ pub async fn get_item(id: String, state: State<'_, AppState>) -> Result<ItemDeta
                COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
         FROM items WHERE id = ?
     "#;
-    let item = sqlx::query_as::<_, Item>(query_str)
+    let mut item = sqlx::query_as::<_, Item>(query_str)
         .bind(&id)
         .fetch_one(&state.db_pool)
         .await
@@ -207,6 +251,9 @@ pub async fn get_item(id: String, state: State<'_, AppState>) -> Result<ItemDeta
     .fetch_all(&state.db_pool)
     .await
     .map_err(|e| e.to_string())?;
+
+    // Same shape as get_items_filtered: `item.price_tiers` is always an array, never null.
+    item.price_tiers = Some(price_tiers.clone());
 
     Ok(ItemDetail {
         item,
@@ -484,10 +531,11 @@ pub async fn save_item_price_tiers(
     let mut tx = state.db_pool.begin().await.map_err(|e| e.to_string())?;
 
     // Delete existing tiers for this item
-    let _ = sqlx::query("DELETE FROM item_price_tiers WHERE item_id = ?")
+    sqlx::query("DELETE FROM item_price_tiers WHERE item_id = ?")
         .bind(&item_id)
         .execute(&mut *tx)
-        .await;
+        .await
+        .map_err(|e| e.to_string())?;
 
     for (idx, t) in tiers.iter().enumerate() {
         let max_qty = t.get("max_qty").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -495,7 +543,8 @@ pub async fn save_item_price_tiers(
         if max_qty > 0.0 && price > 0.0 {
             let id = Uuid::new_v4().to_string();
             let tier_level = (idx + 1) as i64;
-            let _ = sqlx::query(
+            // A failed insert must surface (and roll the whole replacement back), not vanish silently.
+            sqlx::query(
                 "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES (?, ?, ?, ?, ?, ?)"
             )
             .bind(&id)
@@ -505,7 +554,8 @@ pub async fn save_item_price_tiers(
             .bind(max_qty)
             .bind(price)
             .execute(&mut *tx)
-            .await;
+            .await
+            .map_err(|e| e.to_string())?;
         }
     }
 
