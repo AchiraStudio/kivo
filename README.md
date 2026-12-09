@@ -217,6 +217,17 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 
 > 💡 **Ubah harga massal dengan aman:** panggil `bulk_update_items` dengan `adjust` (mis. naikkan harga satu merek 5% dibulatkan ke 100, atau harga = modal × 1,25). Mode `adjust` secara bawaan *dry run*: hasilnya hanya pratinjau (nilai lama → baru) sampai Anda mengulang dengan `dry_run: false`.
 
+### Setup Otomatis di PC Baru (Kivo + Antigravity CLI)
+Skrip satu file `scripts/kivo-aio.ps1` menyiapkan semuanya di Windows 10/11: prasyarat (WebView2 & Visual C++ runtime, hanya unduhan bertanda tangan Microsoft), instal/update Kivo dari rilis GitHub terbaru, instal/update `agy`, menghubungkan MCP `kivo` ke `agy` (token dibaca otomatis dan divalidasi ke server), login Google (sekali, lewat browser), lalu membuat pintasan **Kivo + AGY** di Desktop & Start Menu.
+
+```powershell
+# Unduh lalu jalankan (atau klik dua kali scripts\Kivo-AIO-Setup.cmd)
+iwr https://raw.githubusercontent.com/AchiraStudio/kivo/main/scripts/kivo-aio.ps1 -OutFile $env:TEMP\kivo-aio.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\kivo-aio.ps1
+```
+
+Pintasan menjalankan skrip dengan `-Launch`: cek update Kivo/agy (maksimal tiap 6 jam), buka Kivo, sinkronkan token MCP ke `agy`, buka browser ke dashboard Remote Control, dan mulai `agy --remote-control`. Opsi: `-DryRun` (hanya simulasi), `-NoUpdate`, `-SkipPrereqs`, `-Daemon` (daemon Remote Control di latar belakang), `-NoBrowser`, `-Workspace <folder>`. Log ada di `%LOCALAPPDATA%\KivoAIO\logs`.
+
 > ⚠️ Tool bertanda tulis mengubah **data produksi** secara langsung. Kontrol admin destruktif (reset database, ubah hak akses, hapus user, konfigurasi cloud/API key) sengaja **tidak** diekspos. Perlakukan token seperti password.
 
 ---
