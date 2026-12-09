@@ -24,6 +24,8 @@
 .PARAMETER NoBrowser     Do not open the browser.
 .PARAMETER DryRun        Show what would happen; install, register and change nothing.
 .PARAMETER Workspace     Folder agy opens in (default: %USERPROFILE%\Kivo-Workspace).
+.PARAMETER Effort        Reasoning level of the locked model: low, medium or high (default high).
+                         agy always starts with Gemini 4 Hydrogen at this level; xhigh/max are refused.
 
 .NOTES
   Everything is per-user except the Visual C++ / WebView2 runtimes, which show a normal
@@ -37,7 +39,9 @@ param(
     [switch]$Daemon,
     [switch]$NoBrowser,
     [switch]$DryRun,
-    [string]$Workspace
+    [string]$Workspace,
+    [ValidateSet('low', 'medium', 'high')]
+    [string]$Effort = 'high'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,6 +60,7 @@ $script:InstalledCopy = Join-Path $script:AppHome 'kivo-aio.ps1'
 $script:KivoData      = Join-Path $env:APPDATA 'com.kivo.app'
 $script:RemoteUrl     = 'https://antigravity.google.com'
 $script:UpdateEveryH  = 6
+$script:ModelFamily   = 'gemini-4-hydrogen'   # the only model family this launcher uses
 if (-not $Workspace) { $Workspace = Join-Path $env:USERPROFILE 'Kivo-Workspace' }
 
 # ----------------------------------------------------------------------------
@@ -396,6 +401,23 @@ function Sync-Agy([bool]$AllowUpdate) {
     $agy
 }
 
+# The launcher is locked to one model family (Hydrogen) at low / medium / high effort.
+function Get-LockedModelId([string]$Level) {
+    if ($Level -notin 'low', 'medium', 'high') { throw "Effort '$Level' is not allowed. Use low, medium or high." }
+    "$($script:ModelFamily)-$Level"
+}
+
+# Confirms the locked model id is offered by this agy build/account, so a rename or a missing
+# entitlement shows up as a clear message instead of agy silently picking another model.
+function Assert-ModelAvailable([string]$Agy, [string]$ModelId) {
+    $r = Invoke-Native $Agy @('models') 60
+    if ($r.ExitCode -ne 0 -or $r.TimedOut) { Write-Warn2 'Could not list agy models; starting with the locked model anyway.'; return }
+    $ids = @($r.Output -split "`n" | ForEach-Object { ($_ -split "\s+")[0].Trim() })
+    if ($ids -notcontains $ModelId) {
+        throw "Model '$ModelId' is not available on this account/agy version. Run 'agy models' to see what is offered."
+    }
+}
+
 # Sign-in is cached in the OS keyring. `agy usage` needs a valid session, so it doubles as the check.
 function Test-AgySignedIn([string]$Agy) {
     $r = Invoke-Native $Agy @('usage') 45
@@ -558,7 +580,7 @@ function Install-Shortcuts($Inst) {
     if ($PSCommandPath -and ($PSCommandPath -ne $script:InstalledCopy)) { Copy-Item -Path $PSCommandPath -Destination $script:InstalledCopy -Force }
     elseif (-not (Test-Path $script:InstalledCopy)) { throw 'Run this script from a saved .ps1 file (not piped) so the shortcut can reuse it.' }
 
-    $args = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$($script:InstalledCopy)`" -Launch -Workspace `"$Workspace`""
+    $args = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$($script:InstalledCopy)`" -Launch -Workspace `"$Workspace`" -Effort $Effort"
     if ($Daemon)    { $args += ' -Daemon' }
     if ($NoBrowser) { $args += ' -NoBrowser' }
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -597,9 +619,11 @@ function Start-Session($Inst, [string]$Agy) {
         if ($DryRun) { Write-Dry "would open $($script:RemoteUrl)" }
         else { Start-Process $script:RemoteUrl; Write-Ok "Opened $($script:RemoteUrl) (Remote Control dashboard)" }
     }
-    if ($DryRun) { Write-Dry "would start: agy --remote-control (in $Workspace)"; return }
-    Start-Process -FilePath $Agy -ArgumentList '--remote-control' -WorkingDirectory $Workspace | Out-Null
-    Write-Ok 'agy started with Remote Control. Open the dashboard on any device to connect.'
+    $model = Get-LockedModelId $Effort
+    if ($DryRun) { Write-Dry "would start: agy --remote-control --model $model (in $Workspace)"; return }
+    Assert-ModelAvailable $Agy $model
+    Start-Process -FilePath $Agy -ArgumentList @('--remote-control', '--model', $model) -WorkingDirectory $Workspace | Out-Null
+    Write-Ok "agy started with Remote Control, model locked to $model. Open the dashboard on any device to connect."
 }
 
 # ----------------------------------------------------------------------------
