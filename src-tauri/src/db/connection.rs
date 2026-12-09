@@ -172,6 +172,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
         (include_str!("./migrations/059_disable_auto_connect.sql"), 59),
         (include_str!("./migrations/060_disable_network_sync_defaults.sql"), 60),
         (include_str!("./migrations/061_member_health.sql"), 61),
+        (include_str!("./migrations/063_item_price_tiers_updated_by.sql"), 63),
     ];
 
     for (sql, version) in migrations {

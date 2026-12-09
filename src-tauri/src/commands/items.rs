@@ -484,10 +484,11 @@ pub async fn save_item_price_tiers(
     let mut tx = state.db_pool.begin().await.map_err(|e| e.to_string())?;
 
     // Delete existing tiers for this item
-    let _ = sqlx::query("DELETE FROM item_price_tiers WHERE item_id = ?")
+    sqlx::query("DELETE FROM item_price_tiers WHERE item_id = ?")
         .bind(&item_id)
         .execute(&mut *tx)
-        .await;
+        .await
+        .map_err(|e| format!("Failed to clear price tiers: {}", e))?;
 
     for (idx, t) in tiers.iter().enumerate() {
         let max_qty = t.get("max_qty").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -495,7 +496,7 @@ pub async fn save_item_price_tiers(
         if max_qty > 0.0 && price > 0.0 {
             let id = Uuid::new_v4().to_string();
             let tier_level = (idx + 1) as i64;
-            let _ = sqlx::query(
+            sqlx::query(
                 "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES (?, ?, ?, ?, ?, ?)"
             )
             .bind(&id)
@@ -505,7 +506,8 @@ pub async fn save_item_price_tiers(
             .bind(max_qty)
             .bind(price)
             .execute(&mut *tx)
-            .await;
+            .await
+            .map_err(|e| format!("Failed to save price tier: {}", e))?;
         }
     }
 
