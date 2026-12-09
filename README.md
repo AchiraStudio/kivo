@@ -64,11 +64,11 @@ Anda juga **tidak perlu menginstal aplikasi di setiap kasir**: nyalakan **Host Q
 * **Input Pelanggan Cepat:** Form pelanggan di HP, filter tier, telepon/WhatsApp, **Perpanjang** member satu ketukan, dan tambah pelanggan langsung dari kasir.
 * **Rilis Windows + Android Sekaligus:** Satu tag versi membangun installer Windows dan APK, lalu menerbitkannya dalam satu rilis.
 
-Catatan rilis lengkap: [`RELEASE_NOTES_v1.6.0.md`](RELEASE_NOTES_v1.6.0.md).
+Catatan rilis lengkap: [GitHub Releases](https://github.com/AchiraStudio/kivo/releases/tag/v1.6.0).
 
 ### Sorotan v1.5.5
 
-* **Scanner 2D (QR / DataMatrix GS1)**, **Registrasi Cepat** barcode, scan langsung ke keranjang, dan pembacaan scan yang lebih andal. Lihat [`RELEASE_NOTES_v1.5.5.md`](RELEASE_NOTES_v1.5.5.md).
+* **Scanner 2D (QR / DataMatrix GS1)**, **Registrasi Cepat** barcode, scan langsung ke keranjang, dan pembacaan scan yang lebih andal. Lihat [catatan rilis v1.5.5](https://github.com/AchiraStudio/kivo/releases/tag/v1.5.5).
 
 ### Sorotan v1.5.4
 
@@ -89,7 +89,7 @@ Catatan rilis lengkap: [`RELEASE_NOTES_v1.6.0.md`](RELEASE_NOTES_v1.6.0.md).
 * **Hook Scanner Hardware Baru:** Opsi `enabled`, `minLength`, `maxKeyIntervalMs`, `allowInInputs`, dan `playBeep`; scan diakhiri `Enter` atau `Tab`, mengabaikan kombinasi Ctrl/Alt/Meta, dan memberi nada beep saat berhasil/gagal.
 * **Kivo AI Diperkuat:** Toolset AI naik menjadi 45 tool (termasuk `bulk_add_items`, `bulk_stock_opname`, edit harga eceran/grosir/HPP, buat & hapus promo). AI memakai default cerdas dan tidak lagi menanyakan field opsional berulang kali.
 
-Catatan rilis lengkap: [`RELEASE_NOTES_v1.5.4.md`](RELEASE_NOTES_v1.5.4.md) · versi sebelumnya: [v1.5.3](RELEASE_NOTES_v1.5.3.md), [v1.5.2](RELEASE_NOTES_v1.5.2.md), [v1.4.0](RELEASE_NOTES_v1.4.0.md), [v1.3.2](RELEASE_NOTES_v1.3.2.md).
+Catatan rilis lengkap: [GitHub Releases](https://github.com/AchiraStudio/kivo/releases/tag/v1.5.4) · semua versi: [daftar rilis](https://github.com/AchiraStudio/kivo/releases).
 
 ### Sorotan Rilis Sebelumnya (v1.4.0 – v1.5.3)
 
@@ -461,7 +461,7 @@ kivo/
 │   └── tauri.conf.json           # Konfigurasi Window, Bundle, dan Versi
 ├── demo/                         # Situs showcase: UI Kivo asli + host tiruan (lihat demo/README.md)
 ├── scripts/                      # Skrip build (termasuk build APK Android)
-├── hprt-sdk/                     # SDK & DLL Vendor Printer HPRT
+├── hprt-sdk/                     # SDK vendor printer HPRT (lokal saja, tidak di-commit; ada di .gitignore)
 ├── supabase_full_bootstrap.sql   # Skrip DDL lengkap untuk Supabase Cloud
 └── supabase_full_schema.sql      # Skrip skema referensi
 ```
