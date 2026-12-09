@@ -206,7 +206,7 @@ pub async fn save_health_record_pool(pool: &SqlitePool, input: HealthRecordInput
             "INSERT INTO health_records (id, customer_id, checked_at, blood_sugar, blood_sugar_context,
                 cholesterol_total, cholesterol_hdl, cholesterol_ldl, triglycerides, uric_acid,
                 systolic, diastolic, weight, height, notes)
-             VALUES (?, ?, COALESCE(?, datetime('now')), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, COALESCE(?, datetime('now','localtime')), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id).bind(&input.customer_id).bind(&checked_at)
         .bind(input.blood_sugar).bind(&context)

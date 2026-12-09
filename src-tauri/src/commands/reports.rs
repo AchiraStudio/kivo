@@ -284,8 +284,8 @@ pub async fn get_expiring_items(
           AND sl.direction = 'in'
           AND sl.expiry_date IS NOT NULL
           AND sl.expiry_date != ''
-          AND date(sl.expiry_date) <= date('now', '+' || ? || ' days')
-          AND date(sl.expiry_date) >= date('now')
+          AND date(sl.expiry_date) <= date('now','localtime', '+' || ? || ' days')
+          AND date(sl.expiry_date) >= date('now','localtime')
         GROUP BY sl.item_id, sl.batch_no, sl.expiry_date
         HAVING qty > 0
         ORDER BY sl.expiry_date ASC

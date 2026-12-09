@@ -240,6 +240,11 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
     .execute(&mut *conn)
     .await;
 
+    // Never fatal: a failure here only means new rows keep the old UTC default.
+    if let Err(e) = use_local_time_for_created_at(&mut conn).await {
+        eprintln!("⚠️ Could not switch created_at defaults to local time: {}", e);
+    }
+
     // Re-enable foreign keys after all migrations have completed
     sqlx::query("PRAGMA foreign_keys=ON;")
         .execute(&mut *conn)
@@ -248,6 +253,92 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
 
     println!("✅ All migrations up to date.");
     Ok(())
+}
+
+/// Tables whose `created_at` must stay UTC: sync and session code compares them against UTC.
+const UTC_CREATED_AT_TABLES: &[&str] = &["sync_queue", "local_sessions", "_schema_version"];
+
+/// Makes `created_at` default to the PC's local time (WIB on an Indonesian PC) instead of UTC.
+///
+/// The UI reads stored timestamps as local time, reports group by local day, and data imported
+/// from other apps is in local time, so UTC defaults showed 7 hours off in WIB and sorted new sales
+/// below imported ones. SQLite cannot change a column default in place, so this edits the stored
+/// table definition (the documented `writable_schema` route; the on-disk row format is untouched).
+/// It runs in one transaction that is rolled back unless the database still passes a check, it
+/// only touches `created_at` (`updated_at` stays UTC for sync), and it is a no-op once applied, so
+/// tables added by future migrations are covered on the next start.
+pub(crate) async fn use_local_time_for_created_at(conn: &mut sqlx::SqliteConnection) -> Result<(), String> {
+    let tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql LIKE '%created_at%'",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let default_utc = regex::Regex::new(
+        r"(?i)(\bcreated_at\s+\w+\s+(?:NOT\s+NULL\s+)?DEFAULT\s*)(?:\(\s*datetime\(\s*'now'\s*\)\s*\)|CURRENT_TIMESTAMP)",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut changes: Vec<(String, String)> = Vec::new();
+    for (name, sql) in tables {
+        if UTC_CREATED_AT_TABLES.contains(&name.as_str()) {
+            continue;
+        }
+        let rewritten = default_utc.replace_all(&sql, "${1}(datetime('now','localtime'))");
+        if rewritten.as_ref() != sql.as_str() {
+            changes.push((name, rewritten.into_owned()));
+        }
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    let schema_version: i64 = sqlx::query_scalar("PRAGMA schema_version")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+    let outcome: Result<(), String> = async {
+        sqlx::query("PRAGMA writable_schema = ON").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+        for (name, sql) in &changes {
+            sqlx::query("UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = ?")
+                .bind(sql)
+                .bind(name)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // Tells every connection to re-read the schema.
+        sqlx::query(&format!("PRAGMA schema_version = {}", schema_version + 1))
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        sqlx::query("PRAGMA writable_schema = OFF").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+        let check: String = sqlx::query_scalar("PRAGMA quick_check")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        if check != "ok" {
+            return Err(format!("database check failed after the change: {}", check));
+        }
+        Ok(())
+    }
+    .await;
+
+    match outcome {
+        Ok(()) => {
+            sqlx::query("COMMIT").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+            println!("🕒 created_at now defaults to local time on {} tables.", changes.len());
+            Ok(())
+        }
+        Err(e) => {
+            let _ = sqlx::query("PRAGMA writable_schema = OFF").execute(&mut *conn).await;
+            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            Err(e)
+        }
+    }
 }
 
 fn split_sql_statements(sql: &str) -> Vec<String> {
@@ -291,7 +382,7 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
 }
 #[cfg(test)]
 mod tests {
-    use super::retry_with_backoff;
+    use super::{retry_with_backoff, use_local_time_for_created_at};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
@@ -328,5 +419,67 @@ mod tests {
         .await;
         assert_eq!(result, Err("disk full (3)".to_string()));
         assert_eq!(calls.load(Ordering::SeqCst), 3, "first try plus one per delay");
+    }
+
+    async fn table_sql(pool: &sqlx::SqlitePool, name: &str) -> String {
+        sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = ?")
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn created_at_defaults_to_local_time_but_sync_columns_stay_utc() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for ddl in [
+            "CREATE TABLE sales (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')))",
+            "CREATE TABLE logs (id TEXT PRIMARY KEY, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
+            "CREATE TABLE sync_queue (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+
+        let mut conn = pool.acquire().await.unwrap();
+        use_local_time_for_created_at(&mut conn).await.unwrap();
+        drop(conn);
+
+        let sales = table_sql(&pool, "sales").await;
+        assert!(sales.contains("created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))"), "{sales}");
+        assert!(sales.contains("updated_at TEXT DEFAULT (datetime('now'))"), "updated_at must stay UTC: {sales}");
+        assert!(table_sql(&pool, "logs").await.contains("DEFAULT (datetime('now','localtime'))"));
+        assert!(!table_sql(&pool, "sync_queue").await.contains("localtime"), "sync_queue must stay UTC");
+
+        // The rewritten definition still works, and the new default really is local time.
+        sqlx::query("INSERT INTO sales (id) VALUES ('a')").execute(&pool).await.unwrap();
+        let (created, local_now): (String, String) =
+            sqlx::query_as("SELECT created_at, datetime('now','localtime') FROM sales")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(&created[..13], &local_now[..13], "created_at should match the local hour");
+    }
+
+    #[tokio::test]
+    async fn switching_to_local_time_is_applied_once() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE sales (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')))")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        use_local_time_for_created_at(&mut conn).await.unwrap();
+        let version_after_first: i64 = sqlx::query_scalar("PRAGMA schema_version").fetch_one(&mut *conn).await.unwrap();
+        use_local_time_for_created_at(&mut conn).await.unwrap();
+        let version_after_second: i64 = sqlx::query_scalar("PRAGMA schema_version").fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(version_after_first, version_after_second, "second run must change nothing");
     }
 }

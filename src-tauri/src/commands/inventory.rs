@@ -382,7 +382,7 @@ pub async fn finalize_opname(
             .execute(&mut *tx).await.map_err(|e| e.to_string())?;
     }
 
-    sqlx::query("UPDATE stock_opnames SET status = 'completed', completed_at = datetime('now') WHERE id = ?")
+    sqlx::query("UPDATE stock_opnames SET status = 'completed', completed_at = datetime('now','localtime') WHERE id = ?")
         .bind(&opname_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
 
     tx.commit().await.map_err(|e| e.to_string())?;

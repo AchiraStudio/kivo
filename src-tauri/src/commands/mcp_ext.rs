@@ -1281,7 +1281,7 @@ async fn reorder_suggestions(pool: &SqlitePool, args: &Value, branch_id: &str) -
         "SELECT i.id, i.sku, i.name, i.min_stock, {hpp} AS avg_hpp, {stock} AS stock, \
          COALESCE((SELECT SUM(CASE s3.direction WHEN 'out' THEN s3.qty_change ELSE -s3.qty_change END) FROM stock_ledger s3 \
                    WHERE s3.item_id = i.id AND s3.branch_id = ? AND s3.source_type IN ('sale','sale_return') \
-                   AND s3.created_at >= datetime('now', ?)), 0.0) AS sold \
+                   AND s3.created_at >= datetime('now','localtime', ?)), 0.0) AS sold \
          FROM items i WHERE i.is_active = 1",
         hpp = HPP_SQL,
         stock = STOCK_BRANCH_SQL
@@ -1351,7 +1351,7 @@ async fn dead_stock(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<
         .fetch_all(pool)
         .await
         .map_err(|e| e.to_string())?;
-    let cutoff = chrono::Utc::now() - chrono::Duration::days(days);
+    let cutoff = chrono::Local::now() - chrono::Duration::days(days);
     let cutoff_s = cutoff.format("%Y-%m-%d %H:%M:%S").to_string();
 
     let mut out = Vec::new();
@@ -1775,7 +1775,7 @@ mod tests {
     }
 
     async fn ledger(pool: &SqlitePool, item: &str, unit: &str, qty: f64, dir: &str, src: &str, hpp: f64, when: &str) {
-        sqlx::query("INSERT INTO stock_ledger (id, item_id, unit_id, branch_id, qty_change, direction, source_type, hpp_value, created_at) VALUES (?, ?, ?, 'branch_001', ?, ?, ?, ?, datetime('now', ?))")
+        sqlx::query("INSERT INTO stock_ledger (id, item_id, unit_id, branch_id, qty_change, direction, source_type, hpp_value, created_at) VALUES (?, ?, ?, 'branch_001', ?, ?, ?, ?, datetime('now','localtime', ?))")
             .bind(Uuid::new_v4().to_string()).bind(item).bind(unit).bind(qty).bind(dir).bind(src).bind(hpp).bind(when)
             .execute(pool).await.unwrap();
     }
@@ -1943,7 +1943,7 @@ mod tests {
                 .bind(format!("l_{}", item)).bind(item).bind(format!("u_{}", item)).bind(rev).bind(rev)
                 .execute(&pool).await.unwrap();
         }
-        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let out = abc_analysis(&pool, &json!({ "date_from": today, "date_to": today }), "branch_001").await.unwrap();
         assert_eq!(out["items_sold"], 3);
         let items = out["items"].as_array().unwrap();
@@ -1984,7 +1984,7 @@ mod tests {
             sqlx::query("INSERT INTO item_prices (id, item_id, unit_id, customer_tier, price) VALUES (?, ?, ?, 'regular', 1500)")
                 .bind(format!("p{}", i)).bind(&id).bind(format!("u{}", i)).execute(&mut *tx).await.unwrap();
             for k in 0..30 {
-                sqlx::query("INSERT INTO stock_ledger (id, item_id, unit_id, branch_id, qty_change, direction, source_type, hpp_value, created_at) VALUES (?, ?, ?, 'branch_001', ?, ?, ?, 1000, datetime('now', ?))")
+                sqlx::query("INSERT INTO stock_ledger (id, item_id, unit_id, branch_id, qty_change, direction, source_type, hpp_value, created_at) VALUES (?, ?, ?, 'branch_001', ?, ?, ?, 1000, datetime('now','localtime', ?))")
                     .bind(format!("l{}_{}", i, k)).bind(&id).bind(format!("u{}", i)).bind(5.0)
                     .bind(if k % 3 == 0 { "in" } else { "out" }).bind(if k % 3 == 0 { "purchase" } else { "sale" })
                     .bind(format!("-{} days", k)).execute(&mut *tx).await.unwrap();

@@ -306,7 +306,7 @@ pub async fn login(username: String, password_guess: String, state: State<'_, Ap
             .await
             .map_err(|e| e.to_string())?;
 
-        let _ = sqlx::query("UPDATE users SET last_login = datetime('now') WHERE id = ?")
+        let _ = sqlx::query("UPDATE users SET last_login = datetime('now','localtime') WHERE id = ?")
             .bind(&user_id)
             .execute(&state.db_pool)
             .await;
