@@ -19,12 +19,48 @@ pub async fn get_items_filtered(
     sort_order: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<PaginatedItems, String> {
+    get_items_page(
+        &state.db_pool,
+        search,
+        category_id,
+        brand_id,
+        active_only,
+        page,
+        per_page,
+        sort_by,
+        sort_order,
+        true,
+    )
+    .await
+}
+
+/// Pool-based item listing shared by the Tauri command and the MCP server.
+/// `include_image = false` skips the (potentially large) `image_blob` column so
+/// list views stay small.
+pub async fn get_items_page(
+    pool: &sqlx::SqlitePool,
+    search: Option<String>,
+    category_id: Option<String>,
+    brand_id: Option<String>,
+    active_only: bool,
+    page: i64,
+    per_page: i64,
+    sort_by: Option<String>,
+    sort_order: Option<String>,
+    include_image: bool,
+) -> Result<PaginatedItems, String> {
+    let page = page.max(1);
+    let per_page = per_page.max(1);
     let offset = (page - 1) * per_page;
 
     // Base queries
     let mut query_str = String::from(
         r#"
-        SELECT items.*, 
+        SELECT items.id, items.sku, items.barcode, items.name, items.generic_name,
+               items.category_id, items.brand_id, items.hpp_method, __IMAGE__,
+               items.min_stock, items.has_expiry, items.requires_prescription, items.notes,
+               items.is_active, items.created_at, items.updated_at, items.cost_price,
+               items.rack_location, items.item_type, items.wholesale_price,
                (SELECT price FROM item_prices WHERE item_id = items.id AND customer_tier = 'regular' LIMIT 1) as price,
                (SELECT id FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_id,
                (SELECT unit_name FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_name,
@@ -33,6 +69,10 @@ pub async fn get_items_filtered(
                COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
         FROM items WHERE 1=1
     "#,
+    );
+    query_str = query_str.replace(
+        "__IMAGE__",
+        if include_image { "items.image_blob" } else { "NULL AS image_blob" },
     );
     let mut count_str = String::from("SELECT COUNT(*) FROM items WHERE 1=1");
 
@@ -114,7 +154,7 @@ pub async fn get_items_filtered(
     }
 
     let mut items = query
-        .fetch_all(&state.db_pool)
+        .fetch_all(pool)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -129,7 +169,7 @@ pub async fn get_items_filtered(
         for id in &item_ids {
             tiers_query = tiers_query.bind(id);
         }
-        let all_tiers = tiers_query.fetch_all(&state.db_pool).await.unwrap_or_default();
+        let all_tiers = tiers_query.fetch_all(pool).await.unwrap_or_default();
 
         let mut tiers_map: std::collections::HashMap<String, Vec<crate::db::models::item::ItemPriceTier>> = std::collections::HashMap::new();
         for tier in all_tiers {
@@ -142,7 +182,7 @@ pub async fn get_items_filtered(
         }
     }
 
-    let total = count_query.fetch_one(&state.db_pool).await.unwrap_or(0);
+    let total = count_query.fetch_one(pool).await.unwrap_or(0);
 
     Ok(PaginatedItems {
         items,
@@ -163,7 +203,7 @@ pub async fn get_item(id: String, state: State<'_, AppState>) -> Result<ItemDeta
                COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
         FROM items WHERE id = ?
     "#;
-    let item = sqlx::query_as::<_, Item>(query_str)
+    let mut item = sqlx::query_as::<_, Item>(query_str)
         .bind(&id)
         .fetch_one(&state.db_pool)
         .await
@@ -190,6 +230,8 @@ pub async fn get_item(id: String, state: State<'_, AppState>) -> Result<ItemDeta
     .fetch_all(&state.db_pool)
     .await
     .unwrap_or_default();
+    // Keep `item.price_tiers` and the root `price_tiers` identical (never null).
+    item.price_tiers = Some(price_tiers.clone());
 
     let active_batches = sqlx::query_as::<_, crate::db::models::item::ActiveBatch>(
         r#"

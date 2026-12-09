@@ -303,7 +303,8 @@ async fn handle_mcp_rpc(
                 "serverInfo": {
                     "name": "kivo-mcp",
                     "version": env!("CARGO_PKG_VERSION")
-                }
+                },
+                "instructions": super::mcp_ext::INSTRUCTIONS
             }),
         ),
         "server/discover" => rpc_ok(
@@ -317,7 +318,8 @@ async fn handle_mcp_rpc(
                 "serverInfo": {
                     "name": "kivo-mcp",
                     "version": env!("CARGO_PKG_VERSION")
-                }
+                },
+                "instructions": super::mcp_ext::INSTRUCTIONS
             }),
         ),
         "ping" => rpc_ok(id, json!({})),
@@ -325,6 +327,18 @@ async fn handle_mcp_rpc(
         "resources/list" => rpc_ok(id, json!({ "resources": mcp_resource_definitions() })),
         "resources/read" => {
             let uri = req.params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            if uri == "kivo://docs/instructions" {
+                return rpc_ok(
+                    id,
+                    json!({
+                        "contents": [{
+                            "uri": uri,
+                            "mimeType": "text/markdown",
+                            "text": super::mcp_ext::INSTRUCTIONS
+                        }]
+                    }),
+                );
+            }
             match read_mcp_resource(&ctx, uri).await {
                 Ok(content) => rpc_ok(
                     id,
@@ -375,15 +389,21 @@ async fn handle_mcp_rpc(
                     if is_write {
                         let _ = ctx.app_handle.emit("kivo:sync", json!({ "source": "mcp", "tool": tool_name }));
                     }
-                    let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string());
-                    rpc_ok(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": text }],
-                            "structuredContent": result,
-                            "isError": false
-                        }),
-                    )
+                    // Compact JSON: pretty-printing inflates big listings ~30% for no reader benefit.
+                    let text = serde_json::to_string(&result).unwrap_or_else(|_| result.to_string());
+                    if text.len() > 32 * 1024 {
+                        // Large payloads: send once (text) instead of twice (text + structuredContent).
+                        rpc_ok(id, json!({ "content": [{ "type": "text", "text": text }], "isError": false }))
+                    } else {
+                        rpc_ok(
+                            id,
+                            json!({
+                                "content": [{ "type": "text", "text": text }],
+                                "structuredContent": result,
+                                "isError": false
+                            }),
+                        )
+                    }
                 }
                 Err(e) => rpc_ok(
                     id,
@@ -399,7 +419,8 @@ async fn handle_mcp_rpc(
 }
 
 fn is_write_tool(name: &str) -> bool {
-    matches!(
+    super::mcp_ext::is_write_tool(name)
+        || matches!(
         name,
         "add_item"
             | "bulk_add_items"
@@ -430,6 +451,12 @@ fn is_write_tool(name: &str) -> bool {
 
 fn mcp_resource_definitions() -> Vec<Value> {
     vec![
+        json!({
+            "uri": "kivo://docs/instructions",
+            "name": "Kivo MCP usage guide",
+            "description": "Business rules and conventions for AI agents: currency, cost_price vs avg_hpp, dry-run workflow, limits.",
+            "mimeType": "text/markdown"
+        }),
         json!({
             "uri": "kivo://inventory/low-stock",
             "name": "Low Stock Alerts",
@@ -501,18 +528,27 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         "notes": { "type": "string", "description": "Additional notes" }
     });
 
-    vec![
+    let mut update_item_props = super::mcp_ext::item_patch_props();
+    update_item_props["item_id"] = json!({ "type": "string", "description": "Item ID to update" });
+
+    let mut tools = vec![
         // ─── INVENTORY & ITEMS ────────────────────────────────────────
         json!({
             "name": "search_items",
-            "description": "Search products by name, SKU, or barcode. Returns item IDs, base_unit_id, prices, and stock.",
+            "description": "Search products by name, SKU, barcode or generic name. Returns item IDs, base_unit_id, prices, stock and `total`. Images are never included. Pass `fields` to return only the columns you need (much smaller/faster for bulk price or stock checks).",
             "annotations": { "readOnlyHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "search": { "type": "string", "description": "Search query (name, SKU, or barcode)" },
+                    "search": { "type": "string", "description": "Search query (name, SKU, barcode, generic name)" },
                     "page": { "type": "integer", "description": "Page number (default 1)" },
-                    "per_page": { "type": "integer", "description": "Results per page (default 25, max 100)" }
+                    "per_page": { "type": "integer", "description": "Results per page (default 25, max 100)" },
+                    "fields": { "type": "array", "items": { "type": "string" }, "description": "Only return these fields per item, e.g. [\"id\",\"sku\",\"name\",\"price\",\"current_stock\"]. Omit for all fields." },
+                    "category_name": { "type": "string", "description": "Only items in this category" },
+                    "brand_name": { "type": "string", "description": "Only items of this brand" },
+                    "sort_by": { "type": "string", "enum": ["name", "sku", "price", "category"], "description": "Default name" },
+                    "sort_order": { "type": "string", "enum": ["asc", "desc"] },
+                    "include_inactive": { "type": "boolean", "description": "Include deactivated items (default false)" }
                 }
             }
         }),
@@ -561,25 +597,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "update_item",
-            "description": "Update an existing item's details (name, SKU, barcode, prices, cost, category, brand, rack, min_stock, notes).",
+            "description": "Update one item. Only the fields you pass change. Besides name/SKU/barcode/category/brand/rack/min_stock/notes and the base-unit prices (price, wholesale_price, cost_price) it can set per-unit and per-tier prices (`unit_prices`), quantity-break prices (`price_tiers`), hpp_method, expiry/prescription flags and is_active. Returns the updated item plus a `changes` list (from/to). For many items use bulk_update_items.",
             "annotations": { "readOnlyHint": false, "destructiveHint": false },
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "item_id": { "type": "string", "description": "Item ID to update" },
-                    "name": { "type": "string" },
-                    "sku": { "type": "string" },
-                    "barcode": { "type": "string" },
-                    "category_name": { "type": "string" },
-                    "brand_name": { "type": "string" },
-                    "price": { "type": "number", "description": "New retail price" },
-                    "cost_price": { "type": "number", "description": "New cost/HPP price" },
-                    "wholesale_price": { "type": "number", "description": "New wholesale price" },
-                    "min_stock": { "type": "number" },
-                    "rack_location": { "type": "string" },
-                    "generic_name": { "type": "string" },
-                    "notes": { "type": "string" }
-                },
+                "properties": update_item_props,
                 "required": ["item_id"]
             }
         }),
@@ -1028,10 +1050,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "required": ["name", "code"]
             }
         }),
-    ]
+    ];
+    tools.extend(super::mcp_ext::definitions());
+    tools
 }
 
-async fn resolve_or_create_category(name: &str, state: State<'_, AppState>) -> Result<Option<String>, String> {
+pub(crate) async fn resolve_or_create_category(name: &str, state: State<'_, AppState>) -> Result<Option<String>, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -1044,7 +1068,7 @@ async fn resolve_or_create_category(name: &str, state: State<'_, AppState>) -> R
     Ok(Some(created.id))
 }
 
-async fn resolve_or_create_brand(name: &str, state: State<'_, AppState>) -> Result<Option<String>, String> {
+pub(crate) async fn resolve_or_create_brand(name: &str, state: State<'_, AppState>) -> Result<Option<String>, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -1057,7 +1081,7 @@ async fn resolve_or_create_brand(name: &str, state: State<'_, AppState>) -> Resu
     Ok(Some(created.id))
 }
 
-async fn resolve_base_unit_id(pool: &SqlitePool, item_id: &str) -> Result<String, String> {
+pub(crate) async fn resolve_base_unit_id(pool: &SqlitePool, item_id: &str) -> Result<String, String> {
     let unit_id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM item_units WHERE item_id = ? ORDER BY is_base DESC, created_at ASC LIMIT 1",
     )
@@ -1207,6 +1231,85 @@ async fn create_single_item_smart(
     }))
 }
 
+/// Item columns accepted by `search_items.fields` (`image_blob` is never returned).
+const ITEM_FIELDS: [&str; 26] = [
+    "id", "sku", "barcode", "name", "generic_name", "category_id", "category_name", "brand_id",
+    "hpp_method", "min_stock", "has_expiry", "requires_prescription", "notes", "is_active",
+    "created_at", "updated_at", "cost_price", "rack_location", "item_type", "wholesale_price",
+    "price", "base_unit_id", "base_unit_name", "avg_hpp", "current_stock", "price_tiers",
+];
+
+async fn named_id(pool: &SqlitePool, table: &str, name: &str) -> Result<String, String> {
+    let sql = format!("SELECT id FROM {} WHERE UPPER(name) = UPPER(?) LIMIT 1", table);
+    sqlx::query_scalar::<_, String>(&sql)
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("'{}' not found in {}", name, table))
+}
+
+async fn search_items_tool(ctx: &McpHttpContext, args: &Value) -> Result<Value, String> {
+    let search = args.get("search").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let page = args.get("page").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+    let per_page = args.get("per_page").and_then(|v| v.as_i64()).unwrap_or(25).clamp(1, 100);
+
+    let fields: Option<Vec<String>> = match args.get("fields") {
+        Some(Value::Array(a)) if !a.is_empty() => {
+            let mut out = Vec::new();
+            for f in a {
+                let f = f.as_str().ok_or("fields must be strings")?;
+                if !ITEM_FIELDS.contains(&f) {
+                    return Err(format!("unknown field '{}'. Allowed: {}", f, ITEM_FIELDS.join(", ")));
+                }
+                out.push(f.to_string());
+            }
+            Some(out)
+        }
+        _ => None,
+    };
+
+    let named = |key: &str| args.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    let category_id = match named("category_name") {
+        Some(n) => Some(named_id(&ctx.pool, "categories", &n).await?),
+        None => None,
+    };
+    let brand_id = match named("brand_name") {
+        Some(n) => Some(named_id(&ctx.pool, "brands", &n).await?),
+        None => None,
+    };
+    let active_only = !args.get("include_inactive").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let res = crate::commands::items::get_items_page(
+        &ctx.pool,
+        search,
+        category_id,
+        brand_id,
+        active_only,
+        page,
+        per_page,
+        args.get("sort_by").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        args.get("sort_order").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        false,
+    )
+    .await?;
+
+    let total = res.total;
+    let mut v = serde_json::to_value(&res).unwrap_or_default();
+    if let Some(items) = v.get_mut("items").and_then(|i| i.as_array_mut()) {
+        for item in items.iter_mut() {
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("image_blob");
+                if let Some(keep) = &fields {
+                    obj.retain(|k, _| keep.iter().any(|f| f == k));
+                }
+            }
+        }
+    }
+    v["total_pages"] = json!((total + per_page - 1) / per_page);
+    Ok(v)
+}
+
 async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Result<Value, String> {
     let state = ctx.app_handle.state::<AppState>();
     let branch_id = args
@@ -1215,17 +1318,14 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
         .unwrap_or("branch_001")
         .to_string();
 
+    if let Some(result) =
+        super::mcp_ext::execute(&ctx.pool, &ctx.app_handle, name, args, &branch_id).await
+    {
+        return result;
+    }
+
     match name {
-        "search_items" => {
-            let search = args.get("search").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let page = args.get("page").and_then(|v| v.as_i64()).unwrap_or(1);
-            let per_page = args.get("per_page").and_then(|v| v.as_i64()).unwrap_or(25).min(100);
-            let res = crate::commands::items::get_items_filtered(
-                search, None, None, true, page, per_page, None, None, state,
-            )
-            .await?;
-            Ok(serde_json::to_value(res).unwrap_or_default())
-        }
+        "search_items" => search_items_tool(ctx, args).await,
         "get_item_detail" => {
             let id = args.get("item_id").and_then(|v| v.as_str()).ok_or("item_id is required")?;
             let res = crate::commands::items::get_item(id.to_string(), state).await?;
@@ -1252,56 +1352,7 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
                 "errors": errors
             }))
         }
-        "update_item" => {
-            let item_id = args.get("item_id").and_then(|v| v.as_str()).ok_or("item_id is required")?.to_string();
-            let current = crate::commands::items::get_item(item_id.clone(), state.clone()).await?;
-            let category_id = if let Some(cn) = args.get("category_name").and_then(|v| v.as_str()) {
-                resolve_or_create_category(cn, state.clone()).await?
-            } else {
-                current.item.category_id.clone()
-            };
-            let brand_id = if let Some(bn) = args.get("brand_name").and_then(|v| v.as_str()) {
-                resolve_or_create_brand(bn, state.clone()).await?
-            } else {
-                current.item.brand_id.clone()
-            };
-            let updated = crate::commands::items::update_item(
-                item_id.clone(),
-                args.get("sku").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or(current.item.sku),
-                args.get("barcode").and_then(|v| v.as_str()).map(|s| s.to_string()).or(current.item.barcode),
-                args.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or(current.item.name),
-                args.get("generic_name").and_then(|v| v.as_str()).map(|s| s.to_string()).or(current.item.generic_name),
-                category_id,
-                brand_id,
-                current.item.hpp_method,
-                args.get("min_stock").and_then(|v| v.as_f64()).unwrap_or(current.item.min_stock),
-                current.item.has_expiry,
-                current.item.requires_prescription,
-                args.get("cost_price").and_then(|v| v.as_f64()).or(current.item.cost_price),
-                args.get("rack_location").and_then(|v| v.as_str()).map(|s| s.to_string()).or(current.item.rack_location),
-                current.item.item_type,
-                args.get("notes").and_then(|v| v.as_str()).map(|s| s.to_string()).or(current.item.notes),
-                state.clone(),
-            )
-            .await?;
-
-            if let Some(price) = args.get("price").and_then(|v| v.as_f64()) {
-                if let Ok(unit_id) = resolve_base_unit_id(&ctx.pool, &item_id).await {
-                    let _ = crate::commands::items::set_item_price(
-                        item_id.clone(),
-                        unit_id,
-                        "regular".to_string(),
-                        price,
-                        state.clone(),
-                    )
-                    .await;
-                }
-            }
-            if let Some(wp) = args.get("wholesale_price").and_then(|v| v.as_f64()) {
-                let _ = crate::commands::items::update_item_wholesale_price(item_id, wp, state).await;
-            }
-            Ok(serde_json::to_value(updated).unwrap_or_default())
-        }
+        "update_item" => super::mcp_ext::update_one_item(&ctx.pool, &ctx.app_handle, args).await,
         "delete_item" => {
             let item_id = args.get("item_id").and_then(|v| v.as_str()).ok_or("item_id is required")?.to_string();
             crate::commands::items::delete_item(item_id.clone(), state).await?;
