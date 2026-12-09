@@ -38,9 +38,59 @@ pub async fn establish_connection(app_handle: &tauri::AppHandle) -> Result<Sqlit
         .await
         .map_err(|e| format!("Failed to connect to SQLite at {}: {}", db_path.display(), e))?;
 
+    if let Err(e) = backup_before_local_time_shift(&pool, &db_path).await {
+        eprintln!("⚠️ Pre-update backup skipped: {}", e);
+    }
+
     run_migrations(&pool).await?;
 
     Ok(pool)
+}
+
+/// Before the one-time move of existing timestamps to local time, saves a copy of the database next
+/// to it (`kivo.backup-before-localtime-<date>.db`). Does nothing for fresh databases, empty ones,
+/// and any database that was already moved.
+pub(crate) async fn backup_before_local_time_shift(pool: &SqlitePool, db_path: &std::path::Path) -> Result<(), String> {
+    let has_version_table: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_schema_version'")
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if has_version_table.is_none() {
+        return Ok(()); // brand-new database: nothing to protect
+    }
+    let already_moved: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM _schema_version WHERE version = ?")
+            .bind(LOCAL_TIME_SHIFT_MARKER)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if already_moved.is_some() {
+        return Ok(());
+    }
+    let has_sales: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sales'")
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if has_sales.is_none() {
+        return Ok(());
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sales").fetch_one(pool).await.map_err(|e| e.to_string())?;
+    if rows == 0 {
+        return Ok(());
+    }
+
+    let backup = db_path.with_file_name(format!(
+        "kivo.backup-before-localtime-{}.db",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    let target = backup.to_string_lossy().replace('\'', "''");
+    sqlx::query(&format!("VACUUM INTO '{}'", target))
+        .execute(pool)
+        .await
+        .map_err(|e| format!("could not write {}: {}", backup.display(), e))?;
+    println!("💾 Backup saved before moving timestamps to local time: {}", backup.display());
+    Ok(())
 }
 
 /// Starts the database, trying again a few times before giving up.
@@ -258,16 +308,36 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
 /// Tables whose `created_at` must stay UTC: sync and session code compares them against UTC.
 const UTC_CREATED_AT_TABLES: &[&str] = &["sync_queue", "local_sessions", "_schema_version"];
 
-/// Makes `created_at` default to the PC's local time (WIB on an Indonesian PC) instead of UTC.
+/// `_schema_version` row recording that rows written in UTC by older versions were moved to local
+/// time (it is not a migration number).
+const LOCAL_TIME_SHIFT_MARKER: i64 = 1001;
+
+/// Version 1.8.2 was the first to write local time. A database that already ran it has local-time
+/// rows after this moment (UTC), so only older rows get shifted.
+const FIRST_LOCAL_TIME_RELEASE_UTC: &str = "2026-12-09 10:06:54";
+
+/// Makes `created_at` the PC's local time (WIB on an Indonesian PC) instead of UTC, for new rows
+/// and for rows older versions already wrote.
 ///
 /// The UI reads stored timestamps as local time, reports group by local day, and data imported
-/// from other apps is in local time, so UTC defaults showed 7 hours off in WIB and sorted new sales
-/// below imported ones. SQLite cannot change a column default in place, so this edits the stored
-/// table definition (the documented `writable_schema` route; the on-disk row format is untouched).
-/// It runs in one transaction that is rolled back unless the database still passes a check, it
-/// only touches `created_at` (`updated_at` stays UTC for sync), and it is a no-op once applied, so
-/// tables added by future migrations are covered on the next start.
+/// from other apps is in local time, so UTC showed 7 hours off in WIB and sorted new sales below
+/// imported ones.
+///
+/// New rows: SQLite cannot change a column default in place, so this edits the stored table
+/// definition (the documented `writable_schema` route; the on-disk row format is untouched).
+///
+/// Old rows, once: only rows Kivo wrote itself are shifted, recognised by their UUID `id` and the
+/// plain `YYYY-MM-DD HH:MM:SS` format. Imported rows keep their own ids and are already local.
+/// The sync triggers fire on the update, so the queue entries it creates are removed again.
+///
+/// Everything runs in one transaction that is rolled back unless the database still passes a
+/// check. `updated_at` stays UTC for sync, and the whole thing is a no-op once applied, so tables
+/// added by future migrations are covered on the next start.
 pub(crate) async fn use_local_time_for_created_at(conn: &mut sqlx::SqliteConnection) -> Result<(), String> {
+    localize_timestamps(conn, FIRST_LOCAL_TIME_RELEASE_UTC).await
+}
+
+async fn localize_timestamps(conn: &mut sqlx::SqliteConnection, first_local_release_utc: &str) -> Result<(), String> {
     let tables: Vec<(String, String)> = sqlx::query_as(
         "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql LIKE '%created_at%'",
     )
@@ -275,24 +345,38 @@ pub(crate) async fn use_local_time_for_created_at(conn: &mut sqlx::SqliteConnect
     .await
     .map_err(|e| e.to_string())?;
 
-    let default_utc = regex::Regex::new(
-        r"(?i)(\bcreated_at\s+\w+\s+(?:NOT\s+NULL\s+)?DEFAULT\s*)(?:\(\s*datetime\(\s*'now'\s*\)\s*\)|CURRENT_TIMESTAMP)",
+    // Group 1 is the column definition up to the default; the default itself is group 2.
+    let kivo_default = regex::Regex::new(
+        r"(?i)(\bcreated_at\s+\w+\s+(?:NOT\s+NULL\s+)?DEFAULT\s*)(\(\s*datetime\(\s*'now'\s*(?:,\s*'localtime'\s*)?\)\s*\)|CURRENT_TIMESTAMP)",
     )
     .map_err(|e| e.to_string())?;
 
     let mut changes: Vec<(String, String)> = Vec::new();
-    for (name, sql) in tables {
+    let mut kivo_tables: Vec<String> = Vec::new();
+    for (name, sql) in &tables {
         if UTC_CREATED_AT_TABLES.contains(&name.as_str()) {
             continue;
         }
-        let rewritten = default_utc.replace_all(&sql, "${1}(datetime('now','localtime'))");
-        if rewritten.as_ref() != sql.as_str() {
-            changes.push((name, rewritten.into_owned()));
+        let Some(caps) = kivo_default.captures(sql) else { continue };
+        kivo_tables.push(name.clone());
+        if !caps[2].to_lowercase().contains("localtime") {
+            let rewritten = kivo_default.replace_all(sql, "${1}(datetime('now','localtime'))");
+            changes.push((name.clone(), rewritten.into_owned()));
         }
     }
-    if changes.is_empty() {
+
+    let shift_done: Option<i64> = sqlx::query_scalar("SELECT 1 FROM _schema_version WHERE version = ?")
+        .bind(LOCAL_TIME_SHIFT_MARKER)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    if changes.is_empty() && shift_done.is_some() {
         return Ok(());
     }
+
+    // Defaults still UTC: this database never ran a local-time version, so every Kivo row is UTC.
+    // Defaults already local: it ran 1.8.2+, so rows after that release are already local.
+    let cutoff: Option<&str> = if changes.is_empty() { Some(first_local_release_utc) } else { None };
 
     let schema_version: i64 = sqlx::query_scalar("PRAGMA schema_version")
         .fetch_one(&mut *conn)
@@ -300,22 +384,80 @@ pub(crate) async fn use_local_time_for_created_at(conn: &mut sqlx::SqliteConnect
         .map_err(|e| e.to_string())?;
 
     sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await.map_err(|e| e.to_string())?;
-    let outcome: Result<(), String> = async {
-        sqlx::query("PRAGMA writable_schema = ON").execute(&mut *conn).await.map_err(|e| e.to_string())?;
-        for (name, sql) in &changes {
-            sqlx::query("UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = ?")
-                .bind(sql)
-                .bind(name)
+    let outcome: Result<(usize, u64), String> = async {
+        if !changes.is_empty() {
+            sqlx::query("PRAGMA writable_schema = ON").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+            for (name, sql) in &changes {
+                sqlx::query("UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = ?")
+                    .bind(sql)
+                    .bind(name)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            // Tells every connection to re-read the schema.
+            sqlx::query(&format!("PRAGMA schema_version = {}", schema_version + 1))
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| e.to_string())?;
+            sqlx::query("PRAGMA writable_schema = OFF").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+        }
+
+        let mut shifted: u64 = 0;
+        if shift_done.is_none() {
+            let has_queue: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_queue'")
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let queue_mark: i64 = if has_queue.is_some() {
+                sqlx::query_scalar("SELECT COALESCE(MAX(rowid), 0) FROM sync_queue")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                0
+            };
+
+            for table in &kivo_tables {
+                let has_id: Option<i64> = sqlx::query_scalar("SELECT 1 FROM pragma_table_info(?) WHERE name = 'id'")
+                    .bind(table)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if has_id.is_none() {
+                    continue;
+                }
+                let mut sql = format!(
+                    "UPDATE \"{table}\" SET created_at = datetime(created_at, 'localtime') \
+                     WHERE id GLOB '????????-????-????-????-????????????' \
+                     AND created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]'"
+                );
+                if cutoff.is_some() {
+                    sql.push_str(" AND created_at < ?");
+                }
+                let mut query = sqlx::query(&sql);
+                if let Some(c) = cutoff {
+                    query = query.bind(c);
+                }
+                shifted += query.execute(&mut *conn).await.map_err(|e| e.to_string())?.rows_affected();
+            }
+
+            if has_queue.is_some() {
+                // The update triggers queued every shifted row for upload; none of that is a real edit.
+                sqlx::query("DELETE FROM sync_queue WHERE rowid > ?")
+                    .bind(queue_mark)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            sqlx::query("INSERT OR IGNORE INTO _schema_version (version) VALUES (?)")
+                .bind(LOCAL_TIME_SHIFT_MARKER)
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        // Tells every connection to re-read the schema.
-        sqlx::query(&format!("PRAGMA schema_version = {}", schema_version + 1))
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| e.to_string())?;
-        sqlx::query("PRAGMA writable_schema = OFF").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+
         let check: String = sqlx::query_scalar("PRAGMA quick_check")
             .fetch_one(&mut *conn)
             .await
@@ -323,14 +465,17 @@ pub(crate) async fn use_local_time_for_created_at(conn: &mut sqlx::SqliteConnect
         if check != "ok" {
             return Err(format!("database check failed after the change: {}", check));
         }
-        Ok(())
+        Ok((changes.len(), shifted))
     }
     .await;
 
     match outcome {
-        Ok(()) => {
+        Ok((tables_changed, rows_shifted)) => {
             sqlx::query("COMMIT").execute(&mut *conn).await.map_err(|e| e.to_string())?;
-            println!("🕒 created_at now defaults to local time on {} tables.", changes.len());
+            println!(
+                "🕒 created_at is local time: {} table defaults switched, {} existing rows shifted.",
+                tables_changed, rows_shifted
+            );
             Ok(())
         }
         Err(e) => {
@@ -382,7 +527,7 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{retry_with_backoff, use_local_time_for_created_at};
+    use super::{localize_timestamps, retry_with_backoff, use_local_time_for_created_at};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
@@ -440,6 +585,7 @@ mod tests {
             "CREATE TABLE sales (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')))",
             "CREATE TABLE logs (id TEXT PRIMARY KEY, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)",
             "CREATE TABLE sync_queue (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
+            "CREATE TABLE _schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))",
         ] {
             sqlx::query(ddl).execute(&pool).await.unwrap();
         }
@@ -475,11 +621,151 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query("CREATE TABLE _schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))")
+            .execute(&pool)
+            .await
+            .unwrap();
         let mut conn = pool.acquire().await.unwrap();
         use_local_time_for_created_at(&mut conn).await.unwrap();
         let version_after_first: i64 = sqlx::query_scalar("PRAGMA schema_version").fetch_one(&mut *conn).await.unwrap();
         use_local_time_for_created_at(&mut conn).await.unwrap();
         let version_after_second: i64 = sqlx::query_scalar("PRAGMA schema_version").fetch_one(&mut *conn).await.unwrap();
         assert_eq!(version_after_first, version_after_second, "second run must change nothing");
+    }
+
+    const KIVO_ID: &str = "3f2b8c1e-5a47-4d0e-9b61-0c7d2e8a9f10";
+    const KIVO_ID_2: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    /// A sales-like table with the sync trigger shape the real schema has.
+    async fn old_database(default_expr: &str) -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for ddl in [
+            format!("CREATE TABLE sales (id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT {default_expr}, updated_at TEXT, updated_by TEXT)"),
+            "CREATE TABLE sync_queue (id TEXT PRIMARY KEY, record_id TEXT)".to_string(),
+            "CREATE TRIGGER trg_sales_update AFTER UPDATE ON sales BEGIN INSERT INTO sync_queue (id, record_id) VALUES (lower(hex(randomblob(8))), NEW.id); END".to_string(),
+            "CREATE TABLE _schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))".to_string(),
+            "INSERT INTO sync_queue (id, record_id) VALUES ('keep-me', 'x')".to_string(),
+        ] {
+            sqlx::query(&ddl).execute(&pool).await.unwrap();
+        }
+        for (id, created) in [
+            (KIVO_ID, "2026-12-09 09:21:43"),    // written by Kivo (UUID id), UTC
+            ("22476", "2026-12-09 15:36:00"),    // imported from another app, already local
+            (KIVO_ID_2, "2026-12-09T09:21:43Z"), // unexpected format: left alone
+        ] {
+            sqlx::query("INSERT INTO sales (id, created_at, updated_at, updated_by) VALUES (?, ?, '2026-01-01 00:00:00', 'cashier')")
+                .bind(id)
+                .bind(created)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool
+    }
+
+    async fn created_at(pool: &sqlx::SqlitePool, id: &str) -> String {
+        sqlx::query_scalar("SELECT created_at FROM sales WHERE id = ?").bind(id).fetch_one(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn existing_kivo_rows_move_to_local_time_and_imported_rows_do_not() {
+        let pool = old_database("(datetime('now'))").await;
+        let expected: String = sqlx::query_scalar("SELECT datetime('2026-12-09 09:21:43', 'localtime')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        localize_timestamps(&mut conn, "2026-12-09 10:06:54").await.unwrap();
+        drop(conn);
+
+        assert_eq!(created_at(&pool, KIVO_ID).await, expected, "Kivo's own row becomes local time");
+        assert_eq!(created_at(&pool, "22476").await, "2026-12-09 15:36:00", "imported row is untouched");
+        assert_eq!(created_at(&pool, KIVO_ID_2).await, "2026-12-09T09:21:43Z", "odd formats are untouched");
+
+        let (updated_at, updated_by): (String, String) =
+            sqlx::query_as("SELECT updated_at, updated_by FROM sales WHERE id = ?").bind(KIVO_ID).fetch_one(&pool).await.unwrap();
+        assert_eq!((updated_at.as_str(), updated_by.as_str()), ("2026-01-01 00:00:00", "cashier"));
+
+        let queued: Vec<String> = sqlx::query_scalar("SELECT id FROM sync_queue").fetch_all(&pool).await.unwrap();
+        assert_eq!(queued, vec!["keep-me".to_string()], "the shift must not queue rows for upload");
+
+        // Running again (next app start) must not shift anything a second time.
+        let mut conn = pool.acquire().await.unwrap();
+        localize_timestamps(&mut conn, "2026-12-09 10:06:54").await.unwrap();
+        drop(conn);
+        assert_eq!(created_at(&pool, KIVO_ID).await, expected, "shifted exactly once");
+    }
+
+    #[tokio::test]
+    async fn a_database_that_already_ran_the_first_local_release_only_shifts_older_rows() {
+        let pool = old_database("(datetime('now','localtime'))").await;
+        // Written after the first local-time release: already local, must stay as it is.
+        sqlx::query("INSERT INTO sales (id, created_at) VALUES ('bbbbbbbb-cccc-dddd-eeee-ffffffffffff', '2026-12-09 18:00:00')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let expected_old: String = sqlx::query_scalar("SELECT datetime('2026-12-09 09:21:43', 'localtime')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        localize_timestamps(&mut conn, "2026-12-09 10:06:54").await.unwrap();
+        drop(conn);
+
+        assert_eq!(created_at(&pool, KIVO_ID).await, expected_old);
+        assert_eq!(created_at(&pool, "bbbbbbbb-cccc-dddd-eeee-ffffffffffff").await, "2026-12-09 18:00:00");
+    }
+
+    #[tokio::test]
+    async fn an_existing_database_is_backed_up_once_before_its_timestamps_move() {
+        let dir = std::env::temp_dir().join(format!("kivo-backup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("kivo.db");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db).create_if_missing(true))
+            .await
+            .unwrap();
+        for ddl in [
+            "CREATE TABLE _schema_version (version INTEGER PRIMARY KEY)",
+            "CREATE TABLE sales (id TEXT PRIMARY KEY, created_at TEXT)",
+            "INSERT INTO sales VALUES ('3f2b8c1e-5a47-4d0e-9b61-0c7d2e8a9f10', '2026-12-09 09:21:43')",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+
+        super::backup_before_local_time_shift(&pool, &db).await.unwrap();
+        let backups = |dir: &std::path::Path| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("kivo.backup-before-localtime-"))
+                .count()
+        };
+        assert_eq!(backups(&dir), 1, "one backup is written");
+
+        sqlx::query("INSERT INTO _schema_version (version) VALUES (1001)").execute(&pool).await.unwrap();
+        super::backup_before_local_time_shift(&pool, &db).await.unwrap();
+        assert_eq!(backups(&dir), 1, "no second backup once the data has been moved");
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_fresh_database_is_marked_done_without_shifting_anything() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        super::run_migrations(&pool).await.unwrap();
+        let marker: Option<i64> = sqlx::query_scalar("SELECT 1 FROM _schema_version WHERE version = 1001")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(marker.is_some(), "fresh installs are marked so later starts never shift data");
     }
 }

@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "kivo"
-version = "1.8.2"
+version = "1.8.3"
 dependencies = [
  "axum",
  "bcrypt",
