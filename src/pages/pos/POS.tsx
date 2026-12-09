@@ -1328,7 +1328,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                             Gratis
                           </span>
                         )}
-                        <h4 className="font-semibold text-xs text-heading line-clamp-1 leading-snug">
+                        <h4 className="font-semibold text-sm text-heading line-clamp-2 leading-snug" title={l.item_name}>
                           {l.item_name}
                         </h4>
                       </div>
@@ -1372,10 +1372,10 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                           className={`inline-flex items-center gap-1 mt-1 group/price ${!l.is_bogo_free ? 'cursor-pointer' : ''}`}
                           title="Klik untuk ubah harga satuan (Alt+H)"
                         >
-                          <span className="text-xs font-medium text-dim tnum group-hover/price:text-heading group-hover/price:underline">
+                          <span className="text-[13px] font-medium text-body tnum group-hover/price:text-heading group-hover/price:underline">
                             Rp {l.price.toLocaleString('id-ID')}
                           </span>
-                          <span className="text-[11px] text-dim">/ {l.unit_name}</span>
+                          <span className="text-xs text-dim">/ {l.unit_name}</span>
                           {!l.is_bogo_free && (
                             <Edit3 size={11} className="text-dim opacity-60 group-hover/price:opacity-100 group-hover/price:text-heading" />
                           )}
@@ -1384,7 +1384,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
 
                       {l.discount_amount > 0 && (
                         <div className="mt-1">
-                          <span className="text-[11px] font-semibold bg-success-soft text-success px-1.5 py-0.5 rounded-md tnum">
+                          <span className="text-xs font-semibold bg-success-soft text-success px-1.5 py-0.5 rounded-md tnum">
                             Diskon -Rp {l.discount_amount.toLocaleString('id-ID')}
                           </span>
                         </div>
@@ -1455,7 +1455,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                             <Edit3 size={10} className="opacity-60 group-hover/subtotal:opacity-100" />
                           )}
                         </span>
-                        <span className="font-bold text-sm text-heading tnum group-hover/subtotal:underline">
+                        <span className="font-bold text-base text-heading tnum group-hover/subtotal:underline">
                           Rp {((l.qty * l.price) - l.discount_amount).toLocaleString('id-ID')}
                         </span>
                       </div>
@@ -1471,7 +1471,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                         >
                           <Minus size={13} />
                         </button>
-                        <span className="w-10 lg:w-8 text-center text-sm lg:text-xs font-bold text-heading tnum">
+                        <span className="w-10 lg:w-9 text-center text-base lg:text-sm font-bold text-heading tnum">
                           {l.qty}
                         </span>
                         <button
