@@ -1,4 +1,4 @@
-# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.7.1)
+# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.8.0)
 
 <div align="center">
 
@@ -7,7 +7,7 @@
 **Next-Generation Offline-First Point of Sale & Enterprise Resource Planning**  
 *Engineered with Rust, Tauri 2.0, React 19, SQLite, and Supabase Cloud Sync.*
 
-[![Release](https://img.shields.io/badge/version-1.7.1-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
+[![Release](https://img.shields.io/badge/version-1.8.0-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
 [![Rust](https://img.shields.io/badge/rust-2021%20edition-orange.svg)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/tauri-v2.0-24C8D8.svg)](https://tauri.app/)
 [![React](https://img.shields.io/badge/react-v19-61DAFB.svg)](https://react.dev/)
@@ -76,7 +76,7 @@ Catatan rilis lengkap: [`RELEASE_NOTES_v1.6.0.md`](RELEASE_NOTES_v1.6.0.md).
 ┌────────────────────────────────────────────────────────────────────────┐
 │                         HIGHLIGHT RILIS KIVO v1.5.4                    │
 ├────────────────────────────────────────────────────────────────────────┤
-│ 🔌 MCP Server Bawaan   · Hubungkan Claude/Cursor ke data Kivo (40 tool)│
+│ 🔌 MCP Server Bawaan   · Hubungkan Claude/Cursor ke data Kivo (59 tool)│
 │ 📷 Scan Kamera         · Scan barcode via kamera HP/tablet di semua    │
 │                          alur stok, penerimaan, dan kasir              │
 │ 🔫 Scanner Hardware    · Hook baru: bunyi beep, anti salah-scan        │
@@ -188,7 +188,8 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 | **Autentikasi** | `Authorization: Bearer kivo_mcp_...` |
 | **Jangkauan** | Hanya `127.0.0.1` (tidak dapat diakses dari perangkat lain) |
 | **Platform** | Aplikasi desktop (tidak aktif di Android/iOS) |
-| **Jumlah tool** | 40 tool, dengan anotasi *read-only* / *destructive* |
+| **Jumlah tool** | 59 tool, dengan anotasi *read-only* / *destructive* |
+| **Panduan untuk agen AI** | Dikirim otomatis pada `initialize` (field `instructions`) dan tersedia sebagai resource `kivo://docs/instructions` |
 
 ### Cara Menghubungkan
 1. Jalankan Kivo desktop (`npm run tauri dev` atau aplikasi terinstal). Server aktif otomatis.
@@ -204,14 +205,17 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 ### Tool yang Tersedia
 | Kategori | Tool |
 | :--- | :--- |
-| **Inventaris** | `search_items`, `get_item_detail`, `add_item`, `bulk_add_items`, `update_item`, `delete_item` |
+| **Inventaris** | `search_items` (mendukung `fields`, filter kategori/merek, urutan), `get_item_detail`, `add_item`, `bulk_add_items`, `update_item` (harga per satuan/tier & harga bertingkat qty), `bulk_update_items` (mode `updates` atau aturan `adjust`, dengan `dry_run`), `delete_item` |
 | **Stok** | `get_stock_overview`, `get_low_stock_alerts`, `get_expiring_items`, `get_stock_valuation`, `adjust_stock`, `bulk_stock_opname` |
-| **Katalog** | `get_categories`, `add_category`, `get_brands`, `add_brand` |
-| **Pembelian** | `get_suppliers`, `add_supplier`, `get_purchase_orders`, `receive_goods_direct` |
-| **Pelanggan & Klinik** | `get_customers`, `add_customer`, `get_health_records`, `save_health_record` |
-| **Penjualan & Promo** | `get_sales`, `get_sales_summary`, `get_top_selling_items`, `get_sales_by_payment_method`, `get_promos`, `toggle_promo_active` |
-| **Akuntansi** | `get_accounts`, `create_account`, `record_cash_in`, `record_cash_out`, `get_profit_loss`, `get_balance_sheet` |
+| **Analisis & Kalkulasi** | `get_margin_report` (margin/markup + harga target), `get_reorder_suggestions` (saran restok dari kecepatan penjualan), `get_dead_stock` (modal yang mengendap), `get_abc_analysis` (Pareto A/B/C), `get_data_quality_report` (audit katalog) |
+| **Katalog** | `get_categories`, `add_category`, `update_category`, `delete_category`, `get_brands`, `add_brand`, `update_brand`, `delete_brand` |
+| **Pembelian** | `get_suppliers`, `add_supplier`, `update_supplier`, `toggle_supplier_active`, `get_purchase_orders`, `create_purchase_order`, `get_purchase_order_lines`, `cancel_purchase_order`, `receive_goods_direct` |
+| **Pelanggan & Klinik** | `get_customers`, `add_customer`, `update_customer`, `toggle_customer_active`, `get_health_records`, `save_health_record` |
+| **Penjualan & Promo** | `get_sales`, `get_sales_summary`, `get_top_selling_items`, `get_sales_by_payment_method`, `get_promos`, `toggle_promo_active`, `delete_promo` |
+| **Akuntansi** | `get_accounts`, `create_account`, `update_account`, `record_cash_in`, `record_cash_out`, `get_profit_loss`, `get_balance_sheet` |
 | **Admin (terbatas)** | `get_users`, `add_user`, `get_workspaces`, `create_workspace` |
+
+> 💡 **Ubah harga massal dengan aman:** panggil `bulk_update_items` dengan `adjust` (mis. naikkan harga satu merek 5% dibulatkan ke 100, atau harga = modal × 1,25). Mode `adjust` secara bawaan *dry run*: hasilnya hanya pratinjau (nilai lama → baru) sampai Anda mengulang dengan `dry_run: false`.
 
 > ⚠️ Tool bertanda tulis mengubah **data produksi** secara langsung. Kontrol admin destruktif (reset database, ubah hak akses, hapus user, konfigurasi cloud/API key) sengaja **tidak** diekspos. Perlakukan token seperti password.
 
