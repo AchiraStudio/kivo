@@ -438,7 +438,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
           if (showPayment) setShowPayment(false);
           if (showCustomerPicker) setShowCustomerPicker(false);
           if (showHistory) setShowHistory(false);
-          if (receiptSaleId) setReceiptSaleId(null);
+          if (receiptSaleId) { setReceiptSaleId(null); focusSearch(); }
           break;
         // Up/Down belong to the search results unless focus is already in the
         // cart list, or Alt is held to jump into it from anywhere.
@@ -715,6 +715,13 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     setSelectedCartIdx(-1);
   };
 
+  // Put the cursor back in the search/scan box. Deferred a tick so it runs after the
+  // payment/receipt modal has unmounted and can't be stolen by the modal's own focus handling.
+  const focusSearch = useCallback(() => {
+    if (isMobilePlatform()) return; // don't pop the on-screen keyboard on phones/tablets
+    setTimeout(() => searchInputRef.current?.focus(), 60);
+  }, []);
+
   const handlePaymentSuccess = (saleId: string, print: boolean) => {
     setCart([]); 
     setCartDiscount(0); 
@@ -724,8 +731,9 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     setSelectedCartIdx(-1);
     
     if (print) {
-      setReceiptSaleId(saleId);
+      setReceiptSaleId(saleId); // focus returns to the search box when the receipt closes
     } else {
+      focusSearch();
       getSettings().then(settings => {
         // Same switch the receipt path honors: "Buka laci otomatis" in Hardware settings.
         if (settings.find(s => s.key === 'drawer_auto_open')?.value === 'false') return;
@@ -1659,7 +1667,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
           saleId={receiptSaleId}
           onClose={() => {
             setReceiptSaleId(null);
-            searchInputRef.current?.focus();
+            focusSearch();
           }}
         />
       )}
