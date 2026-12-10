@@ -622,7 +622,17 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     if (activeItemIdx >= 0) itemRefs.current[activeItemIdx]?.scrollIntoView({ block: 'nearest' });
   }, [activeItemIdx]);
 
+  // Put the cursor back in the search/scan box. Deferred a tick so it runs after the
+  // payment/receipt modal has unmounted and can't be stolen by the modal's own focus handling.
+  const focusSearch = useCallback(() => {
+    if (isMobilePlatform()) return; // don't pop the on-screen keyboard on phones/tablets
+    setTimeout(() => searchInputRef.current?.focus(), 60);
+  }, []);
+
   const addToCart = (item: Item) => {
+    // Every way of picking a product (card/row click, Enter, scan) ends here, so the cashier
+    // can type or scan the next medicine straight away without clicking back into the search box.
+    focusSearch();
     setCart(prev => {
       const exists = prev.find(l => l.item_id === item.id && !l.is_bogo_free);
       const newQty = exists ? exists.qty + 1 : 1;
@@ -714,13 +724,6 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     setCustomGrandTotal(null);
     setSelectedCartIdx(-1);
   };
-
-  // Put the cursor back in the search/scan box. Deferred a tick so it runs after the
-  // payment/receipt modal has unmounted and can't be stolen by the modal's own focus handling.
-  const focusSearch = useCallback(() => {
-    if (isMobilePlatform()) return; // don't pop the on-screen keyboard on phones/tablets
-    setTimeout(() => searchInputRef.current?.focus(), 60);
-  }, []);
 
   const handlePaymentSuccess = (saleId: string, print: boolean) => {
     setCart([]); 
