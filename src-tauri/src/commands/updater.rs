@@ -220,19 +220,38 @@ pub async fn download_and_install_update(
         ));
     }
 
+    // Windows: install silently (no installer window), then start the new version.
+    // A small hidden batch script does this after we exit, so the installer can
+    // replace kivo.exe, and the app comes back on its own.
     #[cfg(target_os = "windows")]
     {
-        if asset_name.to_lowercase().ends_with(".msi") {
-            std::process::Command::new("msiexec")
-                .arg("/i")
-                .arg(&file_path)
-                .spawn()
-                .map_err(|e| format!("Gagal menjalankan installer MSI: {}", e))?;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Gagal membaca lokasi aplikasi: {}", e))?;
+        let is_msi = asset_name.to_lowercase().ends_with(".msi");
+        let install_cmd = if is_msi {
+            format!("start /wait \"\" msiexec /i \"{}\" /qn /norestart", file_path.display())
         } else {
-            std::process::Command::new(&file_path)
-                .spawn()
-                .map_err(|e| format!("Gagal menjalankan installer: {}", e))?;
-        }
+            // NSIS: /S = silent, /UPDATE = keep the existing install location and settings.
+            format!("start /wait \"\" \"{}\" /S /UPDATE", file_path.display())
+        };
+        let script = format!(
+            "@echo off\r\ntimeout /t 2 /nobreak >nul\r\n{install}\r\nstart \"\" \"{exe}\"\r\ndel \"%~f0\"\r\n",
+            install = install_cmd,
+            exe = exe.display()
+        );
+        let script_path = temp_dir.join("kivo-update.cmd");
+        std::fs::write(&script_path, script)
+            .map_err(|e| format!("Gagal menyiapkan skrip pembaruan: {}", e))?;
+
+        std::process::Command::new("cmd")
+            .arg("/C")
+            .arg(&script_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Gagal menjalankan pembaruan: {}", e))?;
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "android")))]
@@ -252,7 +271,7 @@ pub async fn download_and_install_update(
             app_clone.exit(0);
         });
 
-        Ok(format!("Installer {} berhasil dijalankan!", asset_name))
+        Ok(format!("Pembaruan {} sedang dipasang. Kivo akan terbuka kembali otomatis.", asset_name))
     }
 }
 
