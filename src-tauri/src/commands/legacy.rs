@@ -42,6 +42,8 @@ pub fn remove_old_setup(app: &AppHandle) -> Vec<String> {
     if !cfg!(windows) {
         return removed;
     }
+    // Phones have no desktop folder; the script only ever existed on Windows PCs.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Ok(desktop) = app.path().desktop_dir() {
         if remove_shortcut(&desktop) {
             removed.push("pintasan Desktop".to_string());
