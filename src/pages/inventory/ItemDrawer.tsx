@@ -128,6 +128,8 @@ export default function ItemDrawer({ isOpen, onClose, onItemAdded, editItemId, i
   const [draftUnits, setDraftUnits] = useState<DraftUnit[]>([]);
   const [draftPrices, setDraftPrices] = useState<DraftPrices>({});
   const [draftTiers, setDraftTiers] = useState<Array<{ tempId: string; max_qty: number; price: number }>>([]);
+  // Removing every tier only counts when this item's tiers were read first; otherwise an empty list means "unknown".
+  const [tiersLoaded, setTiersLoaded] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -135,6 +137,7 @@ export default function ItemDrawer({ isOpen, onClose, onItemAdded, editItemId, i
       getCategories().then(setCategories);
       getBrands().then(setBrands);
       setImagePreview(null);
+      setTiersLoaded(false);
 
       if (editItemId) {
         setIsLoadingEdit(true);
@@ -190,6 +193,7 @@ export default function ItemDrawer({ isOpen, onClose, onItemAdded, editItemId, i
             } else {
               setDraftTiers([]);
             }
+            setTiersLoaded(true);
           })
           .finally(() => setIsLoadingEdit(false));
       } else {
@@ -332,7 +336,7 @@ export default function ItemDrawer({ isOpen, onClose, onItemAdded, editItemId, i
         await syncUnitsAndPrices(newItem.id, false, draftUnits, draftPrices);
       }
 
-      if (targetItemId && draftTiers.length > 0) {
+      if (targetItemId && (draftTiers.length > 0 || (editItemId && tiersLoaded))) {
         await saveItemPriceTiers(
           targetItemId,
           null,

@@ -6,7 +6,6 @@ export const SCENE_MS: Record<string, number> = {
   customers: 14500,
   purchasing: 10500,
   reports: 15000,
-  ai: 8500,
   settings: 10500,
   'p-pos': 17000,
   'p-customer': 17500,
@@ -17,6 +16,5 @@ export const SCENE_MS: Record<string, number> = {
   'p-inventory': 9000,
   'p-purchasing': 8000,
   'p-reports': 8000,
-  'p-ai': 8000,
   'p-settings': 8000,
 };

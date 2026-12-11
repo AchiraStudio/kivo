@@ -1,5 +1,8 @@
+import { useCallback, type SetStateAction } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import type { Customer } from '../../lib/api';
+import { getPopoutPage } from '../../lib/windowManager';
 
 export interface PosLine {
   item_id: string;
@@ -50,3 +53,46 @@ export const usePosStore = create<PosState>()(
     }
   )
 );
+
+/** The sale being rung up right now. */
+interface PosDraft {
+  cart: PosLine[];
+  cartDiscount: number;
+  selectedCustomer: Customer | null;
+  priceType: 'retail' | 'wholesale';
+  customGrandTotal: number | null;
+}
+
+const useDraftStore = create<PosDraft>()(
+  persist<PosDraft>(
+    () => ({
+      cart: [],
+      cartDiscount: 0,
+      selectedCustomer: null,
+      priceType: 'retail',
+      customGrandTotal: null,
+    }),
+    // A cashier screen popped out into its own window rings up its own sale.
+    { name: getPopoutPage() ? 'pos-draft-window' : 'pos-draft' },
+  ),
+);
+
+/**
+ * Like useState, but for the open sale: it stays when the cashier switches pages or the app
+ * restarts, until it is paid, held or cleared.
+ */
+export function usePosDraft<K extends keyof PosDraft>(key: K) {
+  const value = useDraftStore((s) => s[key]);
+  const setValue = useCallback(
+    (next: SetStateAction<PosDraft[K]>) => {
+      useDraftStore.setState(
+        (s) =>
+          ({
+            [key]: typeof next === 'function' ? (next as (prev: PosDraft[K]) => PosDraft[K])(s[key]) : next,
+          }) as Partial<PosDraft>,
+      );
+    },
+    [key],
+  );
+  return [value, setValue] as const;
+}

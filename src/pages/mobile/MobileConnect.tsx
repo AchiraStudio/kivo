@@ -36,22 +36,27 @@ function rememberHost(url: string) {
   }
 }
 
-async function verifyHost(hostUrl: string): Promise<{ name: string }> {
+async function verifyHost(hostUrl: string, key: string | null): Promise<{ name: string }> {
   let res: Response;
   try {
-    res = await fetch(`${hostUrl}/api/lan/info`, { signal: AbortSignal.timeout(5000) });
+    res = await fetch(`${hostUrl}/api/lan/info`, {
+      headers: key ? { 'X-Kivo-Key': key } : {},
+      signal: AbortSignal.timeout(hostUrl.startsWith('https:') ? 12000 : 5000),
+    });
   } catch {
     throw new Error('Komputer kasir tidak merespons. Pastikan HP dan komputer ada di Wi-Fi yang sama dan Kivo sedang menyala.');
   }
+  if (res.status === 401) throw new Error('Link ini sudah tidak berlaku. Minta link terbaru dari komputer kasir.');
   if (!res.ok) throw new Error(`Server menjawab dengan kesalahan (${res.status}).`);
   const info = await res.json().catch(() => null);
   if (!info || info.app !== 'kivo') throw new Error('Alamat ini bukan komputer kasir Kivo.');
   return { name: String(info.device_name || 'Kasir Utama') };
 }
 
-async function fetchActiveHostSession(hostUrl: string): Promise<{ token: string; user: any } | null> {
+async function fetchActiveHostSession(hostUrl: string, key: string | null): Promise<{ token: string; user: any } | null> {
   try {
     const res = await fetch(`${hostUrl}/api/lan/active_session`, {
+      headers: key ? { 'X-Kivo-Key': key } : {},
       signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) return null;
@@ -86,14 +91,14 @@ export default function MobileConnect({ variant, onCancel, onManualLogin }: Mobi
     }
     setBusy(true);
     try {
-      const { name } = await verifyHost(parsed.hostUrl);
-      setHostUrl(parsed.hostUrl);
+      const { name } = await verifyHost(parsed.hostUrl, parsed.key);
+      setHostUrl(parsed.hostUrl, parsed.key);
       rememberHost(parsed.hostUrl);
       clearSkipAutoJoin();
 
       // Use the session embedded in the Host QR, or pull the active session from the cashier PC.
       const embeddedSession = parsed.session ? decodeSessionPayload(parsed.session) : null;
-      const activeSession = embeddedSession || (await fetchActiveHostSession(parsed.hostUrl));
+      const activeSession = embeddedSession || (await fetchActiveHostSession(parsed.hostUrl, parsed.key));
 
       if (!activeSession) {
         useAuthStore.getState().clearAuth();

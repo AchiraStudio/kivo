@@ -28,7 +28,6 @@ import {
   ExternalLink,
   Copy,
   CheckCheck,
-  MessageSquare,
   Plug,
 } from 'lucide-react';
 import {
@@ -113,10 +112,6 @@ export default function SetupWizard({ onComplete, onCancel }: SetupWizardProps) 
     error?: string;
   }>({ status: 'idle' });
   const [copiedSchema, setCopiedSchema] = useState(false);
-
-  // Mode NEW: Kivo AI (OpenAI)
-  const [openaiApiKey, setOpenaiApiKey] = useState(() => localStorage.getItem('kivo_openai_api_key') || '');
-  const [showOpenaiKey, setShowOpenaiKey] = useState(false);
 
   // Mode NEW: Owner Account
   const [ownerName, setOwnerName] = useState('Pemilik Usaha');
@@ -319,10 +314,6 @@ export default function SetupWizard({ onComplete, onCancel }: SetupWizardProps) 
         await setSetting(key, value);
       }
 
-      if (openaiApiKey.trim()) {
-        await setSetting('openai_api_key', openaiApiKey.trim());
-        localStorage.setItem('kivo_openai_api_key', openaiApiKey.trim());
-      }
       if (enableCloud && supabaseUrl.trim() && supabaseAnonKey.trim()) {
         await setCloudConfig(supabaseUrl.trim(), supabaseAnonKey.trim());
         updateSupabaseCredentials(supabaseUrl.trim(), supabaseAnonKey.trim());
@@ -694,11 +685,11 @@ export default function SetupWizard({ onComplete, onCancel }: SetupWizardProps) 
             </div>
           )}
 
-          {/* NEW - STEP 2: Cloud & AI (Optional) */}
+          {/* NEW - STEP 2: Cloud (Optional) */}
           {mode === 'new' && step === 2 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-base font-bold text-heading">Cloud &amp; AI (Opsional)</h2>
+                <h2 className="text-base font-bold text-heading">Cloud (Opsional)</h2>
                 <p className="text-xs text-dim mt-0.5">Lewati untuk bekerja 100% lokal di perangkat ini.</p>
               </div>
 
@@ -823,40 +814,6 @@ export default function SetupWizard({ onComplete, onCancel }: SetupWizardProps) 
                   </div>
                 </div>
               )}
-
-              <div className="p-3.5 rounded-xl bg-muted/40 border border-line space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-heading flex items-center gap-1.5">
-                    <MessageSquare size={14} className="text-dim" />
-                    OpenAI API Key (opsional)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => openBrowserUrl('https://platform.openai.com/api-keys')}
-                    className="text-xs font-semibold text-primary hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    Dapatkan Key
-                    <ExternalLink size={11} />
-                  </button>
-                </div>
-                <div className="relative flex items-center">
-                  <input
-                    type={showOpenaiKey ? 'text' : 'password'}
-                    value={openaiApiKey}
-                    onChange={(e) => setOpenaiApiKey(e.target.value.trim())}
-                    placeholder="sk-proj-..."
-                    className={`${INPUT_CLASS} pr-9 font-mono text-xs`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowOpenaiKey(!showOpenaiKey)}
-                    aria-label="Toggle API key"
-                    className="absolute right-2.5 p-1 text-dim hover:text-heading cursor-pointer"
-                  >
-                    {showOpenaiKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
 
               <div className="flex justify-between pt-3 border-t border-line">
                 <Button type="button" variant="outline" size="md" onClick={() => setStep(1)}>

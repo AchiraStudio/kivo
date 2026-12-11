@@ -5,9 +5,9 @@ import {
   X as XIcon, Crown, LayoutGrid, List, ArrowRight, RotateCcw,
   Activity, Pill, Package, Baby, ScanBarcode
 } from 'lucide-react';
-import { usePosStore, PosLine, PosHold } from './POSStore';
+import { usePosStore, usePosDraft, PosLine, PosHold } from './POSStore';
 import { 
-  getItemsFiltered, Item, Customer, getSettings, kickCashDrawer, 
+  getItemsFiltered, Item, getSettings, kickCashDrawer, 
   resolveTierPrice, getCategories, Category 
 } from '../../lib/api';
 import { reportDrawerFailure } from '../../lib/hardwareErrors';
@@ -76,7 +76,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [search, setSearch] = useState('');
-  const [priceType, setPriceType] = useState<'retail' | 'wholesale'>('retail');
+  const [priceType, setPriceType] = usePosDraft('priceType');
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [barcodeSound, setBarcodeSound] = useState(true);
@@ -84,12 +84,12 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
   const [unknownScan, setUnknownScan] = useState<string | null>(null);
 
   // Cart & Pricing states
-  const [cart, setCart] = useState<PosLine[]>([]);
-  const [cartDiscount, setCartDiscount] = useState(0);
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [cart, setCart] = usePosDraft('cart');
+  const [cartDiscount, setCartDiscount] = usePosDraft('cartDiscount');
+  const [selectedCustomer, setSelectedCustomer] = usePosDraft('selectedCustomer');
 
   // Grand Total Override states
-  const [customGrandTotal, setCustomGrandTotal] = useState<number | null>(null);
+  const [customGrandTotal, setCustomGrandTotal] = usePosDraft('customGrandTotal');
   const [isEditingTotal, setIsEditingTotal] = useState(false);
   const [customTotalInput, setCustomTotalInput] = useState('');
 

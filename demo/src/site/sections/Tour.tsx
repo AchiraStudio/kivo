@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpenText, LayoutDashboard, MessageSquare, Package, Settings, ShoppingCart, Truck, Users, type LucideIcon } from 'lucide-react';
+import { BookOpenText, LayoutDashboard, Package, Settings, ShoppingCart, Truck, Users, type LucideIcon } from 'lucide-react';
 import { useI18n, type Key } from '../i18n';
 import { AppFrame, type AppFrameHandle } from '../AppFrame';
 import { useIsSmall } from '../useIsSmall';
@@ -18,7 +18,6 @@ const CHAPTERS: Chapter[] = [
   { id: 'customers', icon: Users, title: 'tour.customers', tag: 'tour.customers.tag' },
   { id: 'purchasing', icon: Truck, title: 'tour.purchasing', tag: 'tour.purchasing.tag' },
   { id: 'reports', icon: BookOpenText, title: 'tour.reports', tag: 'tour.reports.tag' },
-  { id: 'ai', icon: MessageSquare, title: 'tour.ai', tag: 'tour.ai.tag' },
   { id: 'settings', icon: Settings, title: 'tour.settings', tag: 'tour.settings.tag' },
 ];
 

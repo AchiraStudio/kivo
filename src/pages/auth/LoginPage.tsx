@@ -5,7 +5,7 @@ import { useAuthStore } from '../../store/AuthStore';
 import { supabase } from '../../lib/supabase';
 import KivoLogo from '../../components/common/KivoLogo';
 import { useTheme } from '../../components/ThemeProvider';
-import { isRemoteClient, isMobilePlatform, getHostUrl, clearSkipAutoJoin } from '../../lib/runtime';
+import { isRemoteClient, isMobilePlatform, getHostUrl, hostHeaders, clearSkipAutoJoin } from '../../lib/runtime';
 import Button from '../../components/ui/Button';
 
 interface LoginPageProps {
@@ -52,6 +52,7 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
     try {
       const hostUrl = getHostUrl();
       const res = await fetch(`${hostUrl}/api/lan/active_session`, {
+        headers: hostHeaders(),
         signal: AbortSignal.timeout(4000),
       });
       if (!res.ok) throw new Error(`Host error (${res.status})`);
@@ -105,7 +106,7 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
                 <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg bg-muted/60 border border-line">
                   <span className="flex items-center gap-2 min-w-0 text-xs text-dim">
                     <Server size={14} className="text-success shrink-0" />
-                    <span className="font-mono text-heading truncate">{getHostUrl().replace(/^http:\/\//, '')}</span>
+                    <span className="font-mono text-heading truncate">{getHostUrl().replace(/^https?:\/\//, '')}</span>
                   </span>
                   <button
                     type="button"

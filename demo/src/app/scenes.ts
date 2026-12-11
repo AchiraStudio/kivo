@@ -96,18 +96,6 @@ const reports: Scene = async (c) => {
   await c.wait(2200);
 };
 
-const ai: Scene = async (c) => {
-  c.navigate('dashboard');
-  await c.wait(1200);
-  await c.click('button[aria-label="Buka Kivo AI"]');
-  await c.wait(900);
-  await c.type('textarea', 'Produk apa yang perlu di-restock?');
-  c.key('Enter');
-  const box = document.querySelector<HTMLTextAreaElement>('textarea');
-  box?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  await c.wait(3500);
-};
-
 const settings: Scene = async (c) => {
   c.navigate('settings');
   await c.wait(1500);
@@ -210,16 +198,6 @@ const pReports: Scene = async (c) => {
   await c.wait(2800);
 };
 
-const pAi: Scene = async (c) => {
-  await c.wait(1200);
-  await c.click('button[aria-label="Buka Kivo AI"]');
-  await c.wait(900);
-  await c.type('textarea', 'Produk apa yang perlu di-restock?');
-  const box = document.querySelector<HTMLTextAreaElement>('textarea');
-  box?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  await c.wait(3200);
-};
-
 const pSettings: Scene = async (c) => {
   await c.wait(800);
   await c.click('nav button', /Menu/);
@@ -243,7 +221,6 @@ export const SCENES: Record<string, Scene> = {
   customers,
   purchasing,
   reports,
-  ai,
   settings,
   'p-pos': pPos,
   'p-customer': pCustomer,
@@ -254,6 +231,5 @@ export const SCENES: Record<string, Scene> = {
   'p-inventory': pInventory,
   'p-purchasing': pPurchasing,
   'p-reports': pReports,
-  'p-ai': pAi,
   'p-settings': pSettings,
 };

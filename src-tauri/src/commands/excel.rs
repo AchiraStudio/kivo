@@ -272,39 +272,8 @@ pub async fn import_items_excel(
             }
 
             // 6. Upsert Quantity Price Tiers
-            let _ = sqlx::query("DELETE FROM item_price_tiers WHERE item_id = ?")
-                .bind(&item_id)
-                .execute(&state.db_pool)
-                .await;
-
-            let mut tier_lvl = 1i64;
-            if jml_1 > 0.0 && harga_1 > 0.0 {
-                let _ = sqlx::query(
-                    "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES (?, ?, ?, ?, ?, ?)"
-                ).bind(Uuid::new_v4().to_string()).bind(&item_id).bind(&unit_id).bind(tier_lvl).bind(jml_1).bind(harga_1)
-                .execute(&state.db_pool).await;
-                tier_lvl += 1;
-            }
-            if jml_2 > 0.0 && harga_2 > 0.0 {
-                let _ = sqlx::query(
-                    "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES (?, ?, ?, ?, ?, ?)"
-                ).bind(Uuid::new_v4().to_string()).bind(&item_id).bind(&unit_id).bind(tier_lvl).bind(jml_2).bind(harga_2)
-                .execute(&state.db_pool).await;
-                tier_lvl += 1;
-            }
-            if jml_3 > 0.0 && harga_3 > 0.0 {
-                let _ = sqlx::query(
-                    "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES (?, ?, ?, ?, ?, ?)"
-                ).bind(Uuid::new_v4().to_string()).bind(&item_id).bind(&unit_id).bind(tier_lvl).bind(jml_3).bind(harga_3)
-                .execute(&state.db_pool).await;
-                tier_lvl += 1;
-            }
-            if jml_4 > 0.0 && harga_4 > 0.0 {
-                let _ = sqlx::query(
-                    "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES (?, ?, ?, ?, ?, ?)"
-                ).bind(Uuid::new_v4().to_string()).bind(&item_id).bind(&unit_id).bind(tier_lvl).bind(jml_4).bind(harga_4)
-                .execute(&state.db_pool).await;
-            }
+            let tiers = [(jml_1, harga_1), (jml_2, harga_2), (jml_3, harga_3), (jml_4, harga_4)];
+            replace_price_tiers(&state.db_pool, &item_id, &unit_id, &tiers).await;
 
             // 7. Default Regular Item Price (Harga Jml 1)
             let default_price = if harga_1 > 0.0 { harga_1 } else { harga_pokok };
@@ -965,4 +934,61 @@ pub async fn parse_receive_excel(
     }
 
     Ok(parsed_items)
+}
+
+/// Replaces an item's quantity prices with the ones in an imported row. A row without any (a stock
+/// or price-list update) leaves the saved quantity prices alone.
+async fn replace_price_tiers(pool: &sqlx::SqlitePool, item_id: &str, unit_id: &str, row: &[(f64, f64)]) {
+    let tiers: Vec<&(f64, f64)> = row.iter().filter(|(qty, price)| *qty > 0.0 && *price > 0.0).collect();
+    if tiers.is_empty() {
+        return;
+    }
+    let _ = sqlx::query("DELETE FROM item_price_tiers WHERE item_id = ?")
+        .bind(item_id)
+        .execute(pool)
+        .await;
+    for (idx, (qty, price)) in tiers.into_iter().enumerate() {
+        let _ = sqlx::query(
+            "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(item_id)
+        .bind(unit_id)
+        .bind(idx as i64 + 1)
+        .bind(qty)
+        .bind(price)
+        .execute(pool)
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod tier_import_tests {
+    use super::replace_price_tiers;
+
+    #[tokio::test]
+    async fn importing_a_sheet_without_tiers_keeps_the_saved_ones() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        crate::db::connection::run_migrations(&pool).await.unwrap();
+        sqlx::query("INSERT INTO items (id, sku, name) VALUES ('a', 'A', 'Barang A')").execute(&pool).await.unwrap();
+        let count = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM item_price_tiers WHERE item_id = 'a'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        replace_price_tiers(&pool, "a", "u", &[(3.0, 900.0), (10.0, 800.0)]).await;
+        assert_eq!(count().await, 2);
+
+        replace_price_tiers(&pool, "a", "u", &[(0.0, 1000.0), (0.0, 0.0)]).await;
+        assert_eq!(count().await, 2, "no tier columns in the sheet: nothing is erased");
+
+        // What happens at the first start after an update.
+        crate::db::connection::run_migrations(&pool).await.unwrap();
+        assert_eq!(count().await, 2, "starting the app again keeps them");
+
+        replace_price_tiers(&pool, "a", "u", &[(5.0, 850.0)]).await;
+        assert_eq!(count().await, 1, "a sheet with tiers replaces them");
+    }
 }

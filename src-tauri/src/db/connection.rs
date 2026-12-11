@@ -26,6 +26,12 @@ pub async fn establish_connection(app_handle: &tauri::AppHandle) -> Result<Sqlit
 
     println!("🗄️ DATABASE IS LOCATED AT: {}", db_path.display());
 
+    match apply_incoming_database(&db_path) {
+        Ok(Some(backup)) => println!("📥 Database from the main PC is now in use. Previous one saved to {}", backup.display()),
+        Ok(None) => {}
+        Err(e) => eprintln!("⚠️ Could not switch to the copied database: {}", e),
+    }
+
     let connect_options = SqliteConnectOptions::new()
         .filename(&db_path)
         .create_if_missing(true)
@@ -42,9 +48,48 @@ pub async fn establish_connection(app_handle: &tauri::AppHandle) -> Result<Sqlit
         eprintln!("⚠️ Pre-update backup skipped: {}", e);
     }
 
+    if let Err(e) = backup_before_new_version(&pool, &db_path, env!("CARGO_PKG_VERSION")).await {
+        eprintln!("⚠️ Pre-update backup skipped: {}", e);
+    }
+
     run_migrations(&pool).await?;
 
     Ok(pool)
+}
+
+/// A database copied from the main PC waits as `kivo.incoming.db` until the next start, when nothing
+/// has the old file open. The old database is renamed to `kivo.backup-before-copy-<date>.db`.
+pub(crate) fn apply_incoming_database(db_path: &std::path::Path) -> Result<Option<PathBuf>, String> {
+    let incoming = db_path.with_file_name(crate::commands::online::INCOMING_DB);
+    if !incoming.exists() {
+        return Ok(None);
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let backup = db_path.with_file_name(format!("kivo.backup-before-copy-{}.db", stamp));
+    let sibling = |path: &std::path::Path, suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    if db_path.exists() {
+        // After a restart the previous process may hold the file for a moment longer.
+        let mut tries = 0;
+        while let Err(e) = fs::rename(db_path, &backup) {
+            tries += 1;
+            if tries == 20 {
+                return Err(e.to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        // Recent writes may still live in the -wal file; it has to travel with its database.
+        let wal = sibling(db_path, "-wal");
+        if wal.exists() {
+            fs::rename(&wal, sibling(&backup, "-wal")).map_err(|e| e.to_string())?;
+        }
+        let _ = fs::remove_file(sibling(db_path, "-shm"));
+    }
+    fs::rename(&incoming, db_path).map_err(|e| e.to_string())?;
+    Ok(Some(backup))
 }
 
 /// Before the one-time move of existing timestamps to local time, saves a copy of the database next
@@ -90,6 +135,49 @@ pub(crate) async fn backup_before_local_time_shift(pool: &SqlitePool, db_path: &
         .await
         .map_err(|e| format!("could not write {}: {}", backup.display(), e))?;
     println!("💾 Backup saved before moving timestamps to local time: {}", backup.display());
+    Ok(())
+}
+
+const UPDATE_BACKUP_PREFIX: &str = "kivo.backup-before-v";
+const UPDATE_BACKUPS_KEPT: usize = 3;
+
+/// The first time a new app version opens the database, saves a copy next to it
+/// (`kivo.backup-before-v1.9.0.db`) before anything changes, and keeps the newest three.
+/// Does nothing while there are no products yet.
+pub(crate) async fn backup_before_new_version(
+    pool: &SqlitePool,
+    db_path: &std::path::Path,
+    version: &str,
+) -> Result<(), String> {
+    let backup = db_path.with_file_name(format!("{}{}.db", UPDATE_BACKUP_PREFIX, version));
+    if backup.exists() {
+        return Ok(());
+    }
+    let items: i64 = match sqlx::query_scalar("SELECT COUNT(*) FROM items").fetch_one(pool).await {
+        Ok(n) => n,
+        Err(_) => return Ok(()), // brand-new database
+    };
+    if items == 0 {
+        return Ok(());
+    }
+    let target = backup.to_string_lossy().replace('\'', "''");
+    sqlx::query(&format!("VACUUM INTO '{}'", target))
+        .execute(pool)
+        .await
+        .map_err(|e| format!("could not write {}: {}", backup.display(), e))?;
+    println!("💾 Backup saved before running version {}: {}", version, backup.display());
+
+    let Some(dir) = db_path.parent() else { return Ok(()) };
+    let mut backups: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(UPDATE_BACKUP_PREFIX))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    backups.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, old) in backups.into_iter().skip(UPDATE_BACKUPS_KEPT) {
+        let _ = fs::remove_file(old);
+    }
     Ok(())
 }
 
@@ -753,6 +841,36 @@ mod tests {
         sqlx::query("INSERT INTO _schema_version (version) VALUES (1001)").execute(&pool).await.unwrap();
         super::backup_before_local_time_shift(&pool, &db).await.unwrap();
         assert_eq!(backups(&dir), 1, "no second backup once the data has been moved");
+
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn each_new_version_backs_up_once_and_only_three_are_kept() {
+        let dir = std::env::temp_dir().join(format!("kivo-update-backup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("kivo.db");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db).create_if_missing(true))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (id TEXT)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO items VALUES ('a')").execute(&pool).await.unwrap();
+
+        for version in ["1.0.0", "1.0.0", "1.0.1", "1.0.2", "1.0.3"] {
+            super::backup_before_new_version(&pool, &db, version).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let mut kept: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(super::UPDATE_BACKUP_PREFIX))
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["kivo.backup-before-v1.0.1.db", "kivo.backup-before-v1.0.2.db", "kivo.backup-before-v1.0.3.db"]);
 
         pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);

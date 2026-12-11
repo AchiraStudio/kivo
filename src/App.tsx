@@ -1,9 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
 import Sidebar from './components/layout/Sidebar';
 import Topbar from './components/layout/Topbar';
+import PopoutBar from './components/layout/PopoutBar';
+import { getPopoutPage, openPageWindow } from './lib/windowManager';
+
+// A window opened with ?page=<menu id> shows just that page (see lib/windowManager.ts).
+const POPOUT_PAGE = getPopoutPage();
 import Dashboard from './components/Dashboard';
 import TitleBar from './components/TitleBar';
-import AIChat from './components/ai/AIChat';
+import AIWorkspace from './pages/ai/AIWorkspace';
 import InventoryPage from './pages/inventory/InventoryPage';
 import PurchasingPage from './pages/purchasing/PurchasingPage';
 import CustomerPromoPage from './pages/customers/CustomerPromoPage';
@@ -29,7 +34,7 @@ import MobileAppBar from './components/layout/MobileAppBar';
 import { useMobileBack } from './hooks/useMobileBack';
 import HostQrModal from './components/common/HostQrModal';
 import { logoutUser, setSetting } from './lib/api';
-import { isTauri, isDesktopTauri, isMobilePlatform, isMobileTauri, isRemoteClient, hasConfiguredHost, getHostUrl, SKIP_AUTO_JOIN_KEY, skipAutoJoin } from './lib/runtime';
+import { isTauri, isDesktopTauri, isMobilePlatform, isMobileTauri, isRemoteClient, hasConfiguredHost, getHostUrl, hostHeaders, SKIP_AUTO_JOIN_KEY, skipAutoJoin } from './lib/runtime';
 import MobileConnect from './pages/mobile/MobileConnect';
 import { useUpdaterStore } from './store/UpdaterStore';
 import UpdateModal from './components/updater/UpdateModal';
@@ -57,6 +62,8 @@ function MainContent({
   switch (activeMenu) {
     case 'dashboard':
       return <Dashboard setActiveMenu={setActiveMenu} />;
+    case 'ai':
+      return <AIWorkspace />;
     case 'pos':
       return <POS onRegisterBarcode={registerBarcode} />;
     case 'inventory':
@@ -114,12 +121,16 @@ const MOBILE_TITLES: Record<string, string> = {
   'laporan-item': 'Laporan',
   'laporan-metode-pembayaran': 'Laporan',
   settings: 'Pengaturan',
+  ai: 'Kivo AI',
 };
 
 export default function App() {
-  const [activeMenu, setActiveMenu] = useState('dashboard');
+  const [activeMenu, setActiveMenu] = useState(POPOUT_PAGE ?? 'dashboard');
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [isAIChatOpen, setIsAIChatOpen] = useState(false);
+  // The AI runs through CLI tools installed on this PC, so only the desktop app offers it.
+  const openAI = isDesktopTauri()
+    ? () => void openPageWindow('ai', 'Kivo AI').catch((e) => console.error('Gagal membuka Kivo AI:', e))
+    : undefined;
   const [editItemId, setEditItemId] = useState<string | null>(null);
   // Barcode handed to the "new product" form when registering straight from a scan.
   const [drawerBarcode, setDrawerBarcode] = useState<string | null>(null);
@@ -300,6 +311,7 @@ export default function App() {
         try {
           const hostUrl = getHostUrl();
           const res = await fetch(`${hostUrl}/api/lan/active_session`, {
+            headers: hostHeaders(),
             signal: AbortSignal.timeout(3500),
           });
           if (res.ok) {
@@ -507,35 +519,41 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-background">
-      {!isMobilePlatform() && <ContextMenu />}
+      {!isMobilePlatform() && (
+        <ContextMenu
+          openPage={POPOUT_PAGE ? undefined : { id: activeMenu, title: MOBILE_TITLES[activeMenu] ?? activeMenu }}
+        />
+      )}
       {/* Unified Desktop TitleBar + Topbar (hidden on mobile < 768px) */}
-      <Topbar
+      {!POPOUT_PAGE && <Topbar
         activeMenu={activeMenu}
         setActiveMenu={setActiveMenu}
-        onOpenAIChat={() => setIsAIChatOpen(true)}
+        onOpenAIChat={openAI}
         onOpenHostQr={() => setIsHostQrOpen(true)}
         isSidebarCollapsed={isSidebarCollapsed}
         onToggleSidebar={toggleSidebar}
-      />
+      />}
+      {/* The AI window puts its header inside the window bar, so it draws the bar itself. */}
+      {POPOUT_PAGE && POPOUT_PAGE !== 'ai' && <PopoutBar title={MOBILE_TITLES[POPOUT_PAGE] ?? POPOUT_PAGE} />}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        <Sidebar
+        {!POPOUT_PAGE && <Sidebar
           activeMenu={activeMenu}
           setActiveMenu={setActiveMenu}
-          onOpenAIChat={() => setIsAIChatOpen(true)}
+          onOpenAIChat={openAI}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={toggleSidebar}
-        />
+        />}
         <main className="flex-1 flex flex-col h-full min-h-0 min-w-0 relative overflow-hidden bg-background">
           {/* Phone-only top bar (< 768px). The cashier screen has its own header, so it is skipped there. */}
-          {activeMenu !== 'pos' && (
+          {activeMenu !== 'pos' && !POPOUT_PAGE && (
             <MobileAppBar
               title={MOBILE_TITLES[activeMenu] ?? 'Kivo'}
               onOpenMenu={() => setIsMobileMenuOpen(true)}
-              onOpenAIChat={() => setIsAIChatOpen(true)}
+              onOpenAIChat={openAI}
               onChangeHost={isMobileTauri() ? () => setIsSwitchHostOpen(true) : undefined}
             />
           )}
-          <div className={`flex-1 min-h-0 min-w-0 overflow-hidden relative flex flex-col ${activeMenu === 'pos' ? 'p-0' : 'p-2.5 sm:p-3.5 md:p-4 lg:p-5'}`}>
+          <div className={`flex-1 min-h-0 min-w-0 overflow-hidden relative flex flex-col ${activeMenu === 'pos' || activeMenu === 'ai' ? 'p-0' : 'p-2.5 sm:p-3.5 md:p-4 lg:p-5'}`}>
             <MainContent
               activeMenu={activeMenu}
               setActiveMenu={setActiveMenu}
@@ -548,11 +566,11 @@ export default function App() {
           </div>
 
           {/* Mobile Bottom Navigation Bar (< 768px) in normal flex flow so it never covers content */}
-          <MobileNav
+          {!POPOUT_PAGE && <MobileNav
             activeMenu={activeMenu}
             setActiveMenu={setActiveMenu}
             onOpenMenuDrawer={() => setIsMobileMenuOpen(true)}
-          />
+          />}
 
           <ItemDrawer
             isOpen={isDrawerOpen}
@@ -575,19 +593,13 @@ export default function App() {
             onChanged={() => setRefreshTrigger(prev => prev + 1)}
             onOpenFullForm={openFullFormWithBarcode}
           />
-          <AIChat
-            isOpen={isAIChatOpen}
-            onClose={() => setIsAIChatOpen(false)}
-            branchId={user.branch_id || 'branch_001'}
-          />
-
           <MobileMenuDrawer
             isOpen={isMobileMenuOpen}
             onClose={() => setIsMobileMenuOpen(false)}
             activeMenu={activeMenu}
             setActiveMenu={setActiveMenu}
             onOpenHostQr={() => setIsHostQrOpen(true)}
-            onOpenAIChat={() => setIsAIChatOpen(true)}
+            onOpenAIChat={openAI}
             onChangeHost={isMobileTauri() ? () => setIsSwitchHostOpen(true) : undefined}
             onLogout={handleLogout}
           />

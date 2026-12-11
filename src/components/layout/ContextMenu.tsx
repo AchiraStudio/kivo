@@ -1,9 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Copy, Navigation, RefreshCw, ClipboardPaste, Code2 } from 'lucide-react';
+import { Copy, Navigation, RefreshCw, ClipboardPaste, Code2, AppWindow } from 'lucide-react';
 import { invoke } from '../../lib/api';
 import { isTauri } from '../../lib/runtime';
+import { openPageWindow } from '../../lib/windowManager';
 
-export default function ContextMenu() {
+interface ContextMenuProps {
+  /** The page on screen; when set, the menu offers to open it in its own window. */
+  openPage?: { id: string; title: string };
+}
+
+export default function ContextMenu({ openPage }: ContextMenuProps) {
   const [show, setShow] = useState(false);
   const [position, setPosition] = useState({ x: 0, y: 0 });
 
@@ -49,6 +55,26 @@ export default function ContextMenu() {
       className="fixed z-[1300] w-48 bg-elevated border border-line rounded-lg shadow-lg shadow-black/15 dark:shadow-black/45 p-1 animate-pop-in origin-top-left"
       style={{ top: position.y, left: position.x }}
     >
+      {isTauri() && openPage && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setShow(false);
+              openPageWindow(openPage.id, openPage.title).catch((err) =>
+                console.error('Gagal membuka jendela:', err),
+              );
+            }}
+            className={itemClass}
+          >
+            <AppWindow size={14} strokeWidth={1.75} className="text-dim" />
+            <span>Buka di jendela baru</span>
+          </button>
+          <div className="h-px bg-line my-1" />
+        </>
+      )}
+
       <button
         type="button"
         role="menuitem"

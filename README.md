@@ -155,15 +155,18 @@ Catatan rilis lengkap: [GitHub Releases](https://github.com/AchiraStudio/kivo/re
   - Neraca Saldo (*Trial Balance*)
 * **Valuasi Persediaan:** Pilihan **Average (Rata-rata)**, **FIFO**, atau **LIFO**.
 
-### 5. 🤖 Kivo AI Assistant (BYOK)
-* **Asisten Bisnis Interaktif:** Akses cepat dari tombol di Topbar atau shortcut keyboard.
-* **Function Calling Cerdas (45 tool):** Membaca dan mengubah data SQLite lokal untuk menjawab dan mengerjakan permintaan Anda:
-  - *"Berapa omset toko hari ini dan metode bayar apa yang paling dominan?"*
-  - *"Sebutkan 5 produk dengan stok menipis yang harus segera di-order!"*
-  - *"Tambahkan 20 barang ini sekaligus: ..."* (input massal dalam 1 langkah)
-  - *"Cek apakah ada obat/barang yang kadaluarsa bulan depan."*
-* **Batasan Aman:** AI menolak aksi admin destruktif (reset database, hapus user, ubah hak akses, ubah konfigurasi cloud/API key).
-* **Model Fleksibel:** Kompatibel dengan model OpenAI (`gpt-4o-mini`, `gpt-4o`, `o3-mini`, dll.) menggunakan API Key Anda sendiri.
+### 5. 🤖 Kivo AI (Claude Code, Codex, Antigravity)
+* **Jendela AI tersendiri:** Tombol AI di title bar membuka jendela chat yang menjalankan CLI agent di PC ini dengan akun Anda sendiri.
+* **Langsung tersambung ke data toko:** Kivo MCP dipasang otomatis, tanpa API key dan tanpa setup manual.
+* **Pilih sendiri:** asisten, model, effort, mode izin (Lihat saja, Rencana, Boleh ubah data, Akses penuh), internet, alat dan perintah.
+* **Riwayat tersimpan:** chat lama bisa dibuka, dicari, diganti nama, dan dilanjutkan.
+* **Kunci oleh pemilik:** model, effort, dan mode bisa dikunci per pengguna dan per PC.
+* **Ringkas otomatis:** saat percakapan mencapai batas konteks (bawaan 400 ribu token, bisa diubah atau dimatikan di meteran Konteks), AI meringkasnya lalu lanjut di percakapan baru. Berlaku untuk semua CLI. Isi chat di layar tetap utuh.
+* **Lampiran apa saja:** gambar (tempel langsung dengan Ctrl+V, dari clipboard atau link gambar di internet), PDF, Excel, Word, PowerPoint, CSV, teks, dan semua jenis file lain, lewat tombol klip atau diseret ke kotak pesan. File disimpan di PC lalu dibuka asisten lewat alat baca file miliknya sendiri (PDF, Excel, Word, dan PowerPoint dibuatkan salinan teks otomatis), jadi tidak ada batas panjang pesan. Maksimal 10 file (50 MB per file) dan 6 gambar (8 MB per gambar, gambar besar dikecilkan otomatis).
+* **Pemakaian & limit:** sisa limit 5 jam dan mingguan tiap asisten tampil di menu kiri (Claude Code, Antigravity per kelompok model, Codex).
+* **Hemat bawaan:** chat baru memakai model termurah (Haiku, Hydrogen) dengan effort sedang, kecuali pemilik mengunci atau menetapkan bawaan lain.
+* **Status jawaban:** Menunggu, Berpikir, Menganalisis, lalu Menulis. Panah di baris status membuka daftar alat dan perintah yang dipakai.
+* **Pembersihan otomatis:** pembaruan ini menghapus pintasan "Kivo + AGY" dan folder `%LOCALAPPDATA%\KivoAIO` sisa script setup lama (hanya file milik script itu). Kivo dan agy tidak dihapus.
 
 ### 6. ☁️ Kivo Cloud & Multi-Branch Sync
 * **Sinkronisasi 34 Tabel Supabase:** Data master, transaksi, promo, dan jurnal tersinkronisasi antar cabang.
@@ -217,17 +220,6 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 
 > 💡 **Ubah harga massal dengan aman:** panggil `bulk_update_items` dengan `adjust` (mis. naikkan harga satu merek 5% dibulatkan ke 100, atau harga = modal × 1,25). Mode `adjust` secara bawaan *dry run*: hasilnya hanya pratinjau (nilai lama → baru) sampai Anda mengulang dengan `dry_run: false`.
 
-### Setup Otomatis di PC Baru (Kivo + Antigravity CLI)
-Skrip satu file `scripts/kivo-aio.ps1` menyiapkan semuanya di Windows 10/11: prasyarat (WebView2 & Visual C++ runtime, hanya unduhan bertanda tangan Microsoft), instal/update Kivo dari rilis GitHub terbaru, instal/update `agy`, menghubungkan MCP `kivo` ke `agy` (token dibaca otomatis dan divalidasi ke server), login Google (sekali, lewat browser), lalu membuat pintasan **Kivo + AGY** di Desktop & Start Menu.
-
-```powershell
-# Unduh lalu jalankan (atau klik dua kali scripts\Kivo-AIO-Setup.cmd)
-iwr https://raw.githubusercontent.com/AchiraStudio/kivo/main/scripts/kivo-aio.ps1 -OutFile $env:TEMP\kivo-aio.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\kivo-aio.ps1
-```
-
-Pintasan menjalankan skrip dengan `-Launch`: cek update Kivo/agy (maksimal tiap 6 jam), buka Kivo, sinkronkan token MCP ke `agy`, buka browser ke dashboard Remote Control, dan mulai `agy --remote-control`. Opsi: `-DryRun` (hanya simulasi), `-NoUpdate`, `-SkipPrereqs`, `-Daemon` (daemon Remote Control di latar belakang), `-NoBrowser`, `-Workspace <folder>`. Log ada di `%LOCALAPPDATA%\KivoAIO\logs`.
-
 > ⚠️ Tool bertanda tulis mengubah **data produksi** secara langsung. Kontrol admin destruktif (reset database, ubah hak akses, hapus user, konfigurasi cloud/API key) sengaja **tidak** diekspos. Perlakukan token seperti password.
 
 ---
@@ -261,10 +253,6 @@ flowchart TD
         SupaDB[("PostgreSQL Remote\n(RLS, Realtime, Triggers)")]
     end
 
-    subgraph AIInfra ["OpenAI Platform"]
-        OpenAIAPI["OpenAI API (Function Calling)"]
-    end
-
     HostUI <-->|Tauri IPC| TauriCore
     TauriCore <-->|Local Read/Write| SQLite
     TauriCore --> LANServer
@@ -276,7 +264,6 @@ flowchart TD
     Cursor <-->|MCP over HTTP| MCPServer
 
     SyncWorker <-->|REST API + WebSockets| SupaDB
-    HostUI -.->|Direct / Proxy Stream| OpenAIAPI
 ```
 
 ---
@@ -287,7 +274,7 @@ Kivo menerapkan model keamanan zero-trust:
 
 1. **Tanpa Kredensial Bawaan:** Tidak ada token API, URL Supabase, atau fallback secret di dalam kode sumber maupun file binary rilis.
 2. **Tanpa Compile-Time Leaks:** Makro `option_env!` telah dihapus seluruhnya dari backend Rust, mencegah kebocoran env mesin developer ke aplikasi pengguna.
-3. **Penyimpanan Terisolasi:** Kredensial Supabase dan OpenAI disimpan di SQLite lokal (`global_settings`) dan `localStorage` pengguna.
+3. **Penyimpanan Terisolasi:** Kredensial Supabase disimpan di SQLite lokal (`global_settings`) dan `localStorage` pengguna.
 4. **Pembersihan Cloud Aman (Safe Cloud Nuke):** Dirancang hierarkis (child-to-parent) dan **mengecualikan secara mutlak** tabel `users`, `user_roles`, `workspaces`, dan `workspace_members`.
 5. **MCP Hanya Lokal & Berautentikasi:** Server MCP hanya mendengarkan di `127.0.0.1`, mewajibkan Bearer token, dan tidak mengekspos kontrol admin destruktif.
 
@@ -390,8 +377,8 @@ Saat pertama kali membuka aplikasi di komputer baru, Kivo menampilkan **Onboardi
    * Buat project gratis di [supabase.com](https://supabase.com).
    * Buka **SQL Editor** di Supabase, lalu jalankan [`supabase_full_bootstrap.sql`](supabase_full_bootstrap.sql).
    * Salin **Project URL** dan **Anon Key** ke setup wizard.
-4. **Kivo AI Assistant (BYOK - Opsional):**
-   * Masukkan API Key OpenAI Anda (`sk-...`) dari [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
+4. **Kivo AI (Opsional):**
+   * Setelah masuk, tekan tombol AI di title bar lalu hubungkan akun Claude, ChatGPT, atau Google Anda.
 5. **Buat Akun Pemilik (Master Owner):** Tentukan username dan password untuk akun administrator tertinggi.
 6. **Selesai:** Anda langsung diarahkan ke Dashboard utama.
 
@@ -449,7 +436,7 @@ kivo/
 │   │   ├── reports/              # Laporan Penjualan, Laba, Mutasi
 │   │   └── settings/             # Umum, Cloud, Hardware, User, MCP Server
 │   ├── hooks/                    # useRealtimeSync, useBarcodeScanner
-│   ├── lib/                      # API Client, aiTools, aiClient, Supabase, Permissions, ESC/POS
+│   ├── lib/                      # API Client, agent, Supabase, Permissions, ESC/POS
 │   └── store/                    # State Management (Zustand)
 ├── src-tauri/                    # Backend Desktop (Rust + Tauri v2)
 │   ├── src/

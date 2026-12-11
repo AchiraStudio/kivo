@@ -42,6 +42,8 @@ struct McpRuntimeState {
     running: bool,
     port: u16,
     token: String,
+    /// Second token, new on every launch, that can only call read tools. Used by Kivo AI.
+    read_only_token: String,
     last_call_at: Option<String>,
     total_calls: u64,
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
@@ -52,6 +54,7 @@ lazy_static! {
         running: false,
         port: DEFAULT_MCP_PORT,
         token: String::new(),
+        read_only_token: format!("kivo_ro_{}", Uuid::new_v4().simple()),
         last_call_at: None,
         total_calls: 0,
         shutdown_tx: None,
@@ -84,6 +87,22 @@ const BLOCKED_ADMIN_TOOLS: &[&str] = &[
 
 pub fn is_blocked_admin_tool(name: &str) -> bool {
     BLOCKED_ADMIN_TOOLS.contains(&name)
+}
+
+/// Tools a read-only caller may use. Matching by prefix means a new tool is blocked until
+/// its name says it only reads.
+fn is_read_only_tool(name: &str) -> bool {
+    ["get_", "search_", "list_"].iter().any(|p| name.starts_with(p))
+}
+
+/// URL and token for the built-in AI assistant, or `None` when the MCP server is off.
+pub(crate) async fn agent_access(allow_changes: bool) -> Option<(String, String)> {
+    let rt = MCP_RUNTIME.read().await;
+    if !rt.running {
+        return None;
+    }
+    let token = if allow_changes { &rt.token } else { &rt.read_only_token };
+    Some((format!("http://127.0.0.1:{}/mcp", rt.port), token.clone()))
 }
 
 async fn ensure_mcp_token(pool: &SqlitePool) -> String {
@@ -214,6 +233,21 @@ fn check_bearer_auth(headers: &HeaderMap, expected_token: &str) -> bool {
     provided.trim() == expected_token
 }
 
+/// The body of a successful `tools/call` answer.
+///
+/// `structuredContent` has to be a JSON object (MCP spec). Clients such as Claude Code reject a bare list, which made
+/// every tool that returns one (categories, brands...) look broken, so lists travel as text only. Large payloads are
+/// sent once as text rather than twice.
+fn tool_result_body(result: Value) -> Value {
+    // Compact JSON: pretty-printing inflates big listings ~30% for no reader benefit.
+    let text = serde_json::to_string(&result).unwrap_or_else(|_| result.to_string());
+    if text.len() > 32 * 1024 || !result.is_object() {
+        json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+    } else {
+        json!({ "content": [{ "type": "text", "text": text }], "structuredContent": result, "isError": false })
+    }
+}
+
 async fn handle_mcp_health() -> Json<Value> {
     let rt = MCP_RUNTIME.read().await;
     Json(json!({
@@ -265,12 +299,13 @@ async fn handle_mcp_rpc(
     headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> impl IntoResponse {
-    let expected_token = {
+    let (expected_token, read_only_token) = {
         let rt = MCP_RUNTIME.read().await;
-        rt.token.clone()
+        (rt.token.clone(), rt.read_only_token.clone())
     };
 
-    if !check_bearer_auth(&headers, &expected_token) {
+    let full_access = check_bearer_auth(&headers, &expected_token);
+    if !full_access && !check_bearer_auth(&headers, &read_only_token) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -323,7 +358,13 @@ async fn handle_mcp_rpc(
             }),
         ),
         "ping" => rpc_ok(id, json!({})),
-        "tools/list" => rpc_ok(id, json!({ "tools": mcp_tool_definitions() })),
+        "tools/list" => {
+            let mut tools = mcp_tool_definitions();
+            if !full_access {
+                tools.retain(|t| t["name"].as_str().is_some_and(is_read_only_tool));
+            }
+            rpc_ok(id, json!({ "tools": tools }))
+        }
         "resources/list" => rpc_ok(id, json!({ "resources": mcp_resource_definitions() })),
         "resources/read" => {
             let uri = req.params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
@@ -377,6 +418,16 @@ async fn handle_mcp_rpc(
                 );
             }
 
+            if !full_access && !is_read_only_tool(tool_name) {
+                return rpc_ok(
+                    id,
+                    json!({
+                        "content": [{ "type": "text", "text": "Error: read-only access. Ask the user to pick the permission mode 'Boleh ubah data'." }],
+                        "isError": true
+                    }),
+                );
+            }
+
             {
                 let mut rt = MCP_RUNTIME.write().await;
                 rt.total_calls += 1;
@@ -389,21 +440,7 @@ async fn handle_mcp_rpc(
                     if is_write {
                         let _ = ctx.app_handle.emit("kivo:sync", json!({ "source": "mcp", "tool": tool_name }));
                     }
-                    // Compact JSON: pretty-printing inflates big listings ~30% for no reader benefit.
-                    let text = serde_json::to_string(&result).unwrap_or_else(|_| result.to_string());
-                    if text.len() > 32 * 1024 {
-                        // Large payloads: send once (text) instead of twice (text + structuredContent).
-                        rpc_ok(id, json!({ "content": [{ "type": "text", "text": text }], "isError": false }))
-                    } else {
-                        rpc_ok(
-                            id,
-                            json!({
-                                "content": [{ "type": "text", "text": text }],
-                                "structuredContent": result,
-                                "isError": false
-                            }),
-                        )
-                    }
+                    rpc_ok(id, tool_result_body(result))
                 }
                 Err(e) => rpc_ok(
                     id,
@@ -1716,6 +1753,29 @@ pub async fn list_mcp_tools() -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_result_is_sent_as_text_only_and_an_object_keeps_its_structure() {
+        let list = tool_result_body(json!([{ "id": "1", "name": "Obat" }]));
+        assert!(list.get("structuredContent").is_none());
+        assert_eq!(list["isError"], false);
+        assert!(list["content"][0]["text"].as_str().unwrap().starts_with("[{"));
+        assert!(tool_result_body(json!([])).get("structuredContent").is_none());
+
+        let object = tool_result_body(json!({ "count": 2 }));
+        assert_eq!(object["structuredContent"]["count"], 2);
+
+        let big = tool_result_body(json!({ "rows": "x".repeat(40 * 1024) }));
+        assert!(big.get("structuredContent").is_none());
+    }
+
+    #[test]
+    fn read_only_access_never_includes_a_write_tool() {
+        for tool in mcp_tool_definitions() {
+            let name = tool["name"].as_str().unwrap();
+            assert!(!(is_read_only_tool(name) && is_write_tool(name)), "{} writes", name);
+        }
+    }
 
     #[test]
     fn mcp_tool_catalog_excludes_blocked_admin_controls() {

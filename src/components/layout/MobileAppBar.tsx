@@ -93,7 +93,7 @@ export default function MobileAppBar({ title, onOpenMenu, onOpenAIChat, onChange
       {offline && (
         <div role="status" className="md:hidden shrink-0 px-4 py-2 bg-danger-soft border-b border-danger/20 flex items-center justify-between gap-3 text-xs">
           <span className="text-danger font-medium leading-snug">
-            Tidak terhubung ke <span className="font-mono">{getHostUrl().replace(/^http:\/\//, '')}</span>. Pastikan Wi-Fi sama dan komputer kasir menyala.
+            Tidak terhubung ke <span className="font-mono">{getHostUrl().replace(/^https?:\/\//, '')}</span>. Pastikan Wi-Fi sama dan komputer kasir menyala.
           </span>
           {onChangeHost && (
             <button type="button" onClick={onChangeHost} className="shrink-0 h-8 px-2.5 rounded-lg border border-danger/30 text-danger font-bold cursor-pointer active:bg-danger/10">

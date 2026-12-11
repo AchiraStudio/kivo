@@ -117,11 +117,6 @@ const SELECT_OPTIONS: Record<string, { label: string; value: string }[]> = {
     { label: '20%', value: '20' },
     { label: '25%', value: '25' },
   ],
-  openai_model: [
-    { label: 'GPT-4o Mini (Cepat & Hemat)', value: 'gpt-4o-mini' },
-    { label: 'GPT-4o (Akurat)', value: 'gpt-4o' },
-    { label: 'GPT-3.5 Turbo', value: 'gpt-3.5-turbo' },
-  ],
 };
 
 // Keys managed separately in the Profil section, hide from General list
@@ -133,6 +128,8 @@ const INTERNAL_KEYS = new Set([
   'has_completed_setup', 'workspace_id', 'workspace_name', 'workspace_code', 'last_pull_at', 'auto_sync',
   'lan_role', 'lan_udp_port', 'lan_http_port', 'lan_device_name', 'lan_auto_connect',
   'lan_last_pull_at', 'lan_last_sync_error', 'lan_last_sync_status', 'lan_last_sync_time',
+  'openai_api_key', 'openai_model', // left over from the removed OpenAI chat
+  'mcp_api_token', 'ai_policy',
 ]);
 
 // Curated, ordered system fields with clean labels
@@ -145,8 +142,6 @@ const SYSTEM_SETTING_FIELDS: { key: string; label: string }[] = [
   { key: 'hpp_method_default', label: 'Metode HPP Default' },
   { key: 'fiscal_year_start', label: 'Awal Tahun Fiskal' },
   { key: 'language', label: 'Bahasa Aplikasi' },
-  { key: 'openai_api_key', label: 'OpenAI API Key' },
-  { key: 'openai_model', label: 'Model OpenAI' },
 ];
 
 const FIELD_LABELS: Record<string, string> = {
@@ -655,7 +650,7 @@ export default function Settings() {
   const generalConfigs = SYSTEM_SETTING_FIELDS
     .map(f => byKey.get(f.key) || { key: f.key, value: '', description: f.label });
   const advancedConfigs = configs.filter(
-    c => !INTERNAL_KEYS.has(c.key) && !PROFILE_KEYS.includes(c.key) && !MEMBER_KEYS.includes(c.key) && !knownKeys.has(c.key)
+    c => !INTERNAL_KEYS.has(c.key) && !c.key.startsWith('online_') && !c.key.startsWith('lan_') && !PROFILE_KEYS.includes(c.key) && !MEMBER_KEYS.includes(c.key) && !knownKeys.has(c.key)
   );
   const memberConfigs = configs.filter(c => MEMBER_KEYS.includes(c.key));
 
@@ -1890,8 +1885,6 @@ function SettingRow({
   disabled?: boolean;
 }) {
   const [val, setVal] = useState(config.value);
-  const [showSecret, setShowSecret] = useState(false);
-  const isApiKey = config.key === 'openai_api_key';
   const label = FIELD_LABELS[config.key] || config.key.replace(/_/g, ' ');
 
   const options = SELECT_OPTIONS[config.key] || (
@@ -1932,16 +1925,6 @@ function SettingRow({
         <label className="block text-xs font-semibold text-heading truncate">
           {label}
         </label>
-        {isApiKey && (
-          <button
-            type="button"
-            onClick={() => openBrowserUrl('https://platform.openai.com/api-keys')}
-            className="text-[11px] text-primary hover:underline inline-flex items-center gap-1 font-medium cursor-pointer shrink-0"
-          >
-            <span>Dapatkan Key</span>
-            <ExternalLink size={10} />
-          </button>
-        )}
       </div>
 
       <div className="flex gap-2 items-center">
@@ -1956,33 +1939,17 @@ function SettingRow({
         ) : (
           <div className="relative flex-1 flex items-center min-w-0">
             <input
-              type={isApiKey && !showSecret ? 'password' : 'text'}
+              type="text"
               value={val}
-              placeholder={isApiKey ? 'sk-proj-...' : ''}
               onChange={(e) => setVal(e.target.value)}
               disabled={disabled}
               onBlur={() => {
                 if (val !== config.value) {
-                  if (isApiKey) {
-                    localStorage.setItem('kivo_openai_api_key', val.trim());
-                  }
                   onSave(config.key, val);
                 }
               }}
-              className={`w-full h-9 bg-input border border-line rounded-lg text-sm text-heading placeholder:text-dim outline-none focus:border-primary focus:ring-2 focus:ring-primary/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                isApiKey ? 'pl-3 pr-9 font-mono text-xs' : 'px-3'
-              }`}
+              className="w-full h-9 px-3 bg-input border border-line rounded-lg text-sm text-heading placeholder:text-dim outline-none focus:border-primary focus:ring-2 focus:ring-primary/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             />
-            {isApiKey && (
-              <button
-                type="button"
-                onClick={() => setShowSecret(!showSecret)}
-                aria-label={showSecret ? 'Sembunyikan' : 'Tampilkan'}
-                className="absolute right-2.5 p-1 text-dim hover:text-heading transition-colors cursor-pointer"
-              >
-                {showSecret ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
-            )}
           </div>
         )}
 
