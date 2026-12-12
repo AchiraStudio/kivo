@@ -396,6 +396,7 @@ pub async fn import_chats(
             usage_seen: false,
             source,
             schema: super::agent::SESSION_SCHEMA,
+            unread: Vec::new(),
         };
         super::agent::save_session(&app, &session)?;
         added += 1;

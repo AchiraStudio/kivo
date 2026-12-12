@@ -99,6 +99,9 @@ pub struct Session {
     /// Layout of this file. 0 is a chat saved before versions; whatever is written is the current one.
     #[serde(default, serialize_with = "current_schema")]
     pub schema: u32,
+    /// Attachments the current reply still has to open, or failed to; nothing may be changed meanwhile.
+    #[serde(skip)]
+    pub(crate) unread: Vec<String>,
 }
 
 pub(crate) const SESSION_SCHEMA: u32 = 1;
@@ -616,9 +619,9 @@ fn claude_read_rule(dir: &Path, tail: &str) -> String {
 }
 
 /// Built-in tools and allow-rules passed to Claude Code: Kivo MCP, optional web search, and
-/// `Read` scoped to Claude's own spilled tool-results and the chat's attached files folder.
+/// `Read` scoped to Claude's own spilled tool-results and the chat's attached files and pictures.
 /// Shell and file-writing tools are never enabled.
-fn claude_tool_rules(web: bool, home: Option<&Path>, attach_dir: Option<&Path>) -> (Vec<&'static str>, Vec<String>) {
+fn claude_tool_rules(web: bool, home: Option<&Path>, chat_dirs: &[PathBuf]) -> (Vec<&'static str>, Vec<String>) {
     let mut tools: Vec<&'static str> = vec!["Read"];
     let mut allowed = vec!["mcp__kivo".to_string()];
     if web {
@@ -628,9 +631,7 @@ fn claude_tool_rules(web: bool, home: Option<&Path>, attach_dir: Option<&Path>) 
     if let Some(home) = home {
         allowed.push(claude_read_rule(&home.join(".claude").join("projects"), "**/tool-results/**"));
     }
-    if let Some(folder) = attach_dir {
-        allowed.push(claude_read_rule(folder, ""));
-    }
+    allowed.extend(chat_dirs.iter().map(|folder| claude_read_rule(folder, "")));
     (tools, allowed)
 }
 
@@ -643,7 +644,8 @@ fn claude_launch(
     mcp: &(String, String),
     branch_id: &str,
     images: &[agent_images::Saved],
-    files: &[agent_files::Saved],
+    _files: &[agent_files::Saved],
+    chat_dirs: &[PathBuf],
 ) -> Result<Launch, String> {
     let config = tmp_dir.join(format!("mcp-{}.json", session.id));
     let body = json!({ "mcpServers": { "kivo": {
@@ -659,8 +661,7 @@ fn claude_launch(
         .arg(&config);
     let blocked: Vec<String> = req.blocked_tools().iter().map(|t| format!("mcp__kivo__{}", t)).collect();
     {
-        let attach_dir = files.first().and_then(|f| f.path.parent());
-        let (tools, allowed) = claude_tool_rules(req.web, home, attach_dir);
+        let (tools, allowed) = claude_tool_rules(req.web, home, chat_dirs);
         cmd.args(["--tools", &tools.join(",")])
             .args(["--allowedTools", &allowed.join(",")])
             .args(["--permission-mode", "dontAsk"])
@@ -791,12 +792,12 @@ async fn agy_launch(
     mcp: &(String, String),
     branch_id: &str,
     images: &[agent_images::Saved],
-    files: &[agent_files::Saved],
 ) -> Result<Launch, String> {
     set_agy_server(path, mcp).await?;
     let home = app.path().home_dir().ok();
     let long_dir = agent_files::dir(app, &session.id)?;
-    agy_command(path, req, session, branch_id, images, files, home.as_deref(), &other_agy_servers(app), &long_dir)
+    let images_dir = agent_images::images_dir(app, &session.id)?;
+    agy_command(path, req, session, branch_id, images, home.as_deref(), &other_agy_servers(app), &long_dir, &images_dir)
 }
 
 /// The agy command line, from what `agy_launch` looked up.
@@ -806,10 +807,10 @@ fn agy_command(
     session: &Session,
     branch_id: &str,
     images: &[agent_images::Saved],
-    files: &[agent_files::Saved],
     home: Option<&Path>,
     other_servers: &[String],
     long_dir: &Path,
+    images_dir: &Path,
 ) -> Result<Launch, String> {
     let mut prompt = with_instructions(req, session, branch_id);
     let mut read_dirs: Vec<String> = Vec::new();
@@ -825,8 +826,9 @@ fn agy_command(
         add_dir(Some(&home.join(".gemini").join("antigravity-cli").join("brain")));
         add_dir(Some(&home.join(".gemini").join("antigravity").join("brain")));
     }
-    add_dir(images.first().and_then(|i| i.path.parent()));
-    add_dir(files.first().and_then(|f| f.path.parent()));
+    // This chat's attachments, including those of earlier messages, so a follow-up can open them again.
+    add_dir(Some(long_dir));
+    add_dir(Some(images_dir));
     // agy takes the message on the command line, which Windows caps near 32k characters: a long one goes in a file.
     if prompt.chars().count() > LONG_PROMPT {
         let folder = long_dir;
@@ -841,7 +843,7 @@ fn agy_command(
     }
     if !images.is_empty() {
         let list: Vec<String> = images.iter().map(|i| i.path.to_string_lossy().replace('\\', "/")).collect();
-        prompt.push_str(&format!("\n\n(The user attached picture files. Open and look at them: {})", list.join(", ")));
+        prompt.push_str(&format!("\n\n(The user attached picture files. Open and look at them: {}. If you cannot see one, stop, say so, and change nothing based on it. Never guess what it shows.)", list.join(", ")));
     }
     if !req.web {
         prompt.push_str("\n\n(Do not use the internet for this reply.)");
@@ -910,6 +912,7 @@ pub async fn agent_send(
             usage_seen: false,
             source: String::new(),
             schema: SESSION_SCHEMA,
+            unread: Vec::new(),
         },
     };
     if request.compact && session.cli_id.is_none() {
@@ -1006,6 +1009,7 @@ pub(crate) async fn run_headless(
         usage_seen: false,
             source: String::new(),
             schema: SESSION_SCHEMA,
+            unread: Vec::new(),
     };
     let request = SendRequest {
         session_id: None,
@@ -1111,16 +1115,26 @@ async fn start(
     let images = agent_images::save(app, &session.id, &request.images)?;
     let files = agent_files::save(app, &session.id, &request.files)?;
     // The assistant learns about the files from a note on its copy of the message; the chat shows only what was typed.
+    let typed = request.prompt.trim().to_string();
+    // How much file text travels in the message. Antigravity takes it on the command line, which is short.
+    let budget = if provider == Provider::Claude { 60_000 } else { 8_000 };
+    let (note, mut unread) = agent_files::note(&files, provider.capabilities().reads_attached_files, budget, provider == Provider::Claude);
+    if provider == Provider::Agy {
+        unread.extend(images.iter().map(|i| i.file.clone())); // it only sees a picture by opening it
+    }
+    session.unread = unread; // only this reply: typed values in a later message are not held back
+    agent_approval::hold(&mcp.1, &session.unread);
     let mut sent = request.clone();
-    sent.prompt = format!("{}{}", request.prompt, agent_files::note(&files, !provider.capabilities().reads_attached_files));
+    sent.prompt = format!("{}{}", request.prompt, note);
     let request = &sent;
     let mut launch = match provider {
         Provider::Claude => {
             let home = app.path().home_dir().ok();
-            claude_launch(&ai_dir(app, "tmp")?, home.as_deref(), path, request, session, mcp, branch_id, &images, &files)?
+            let chat_dirs = [agent_files::dir(app, &session.id)?, agent_images::images_dir(app, &session.id)?];
+            claude_launch(&ai_dir(app, "tmp")?, home.as_deref(), path, request, session, mcp, branch_id, &images, &files, &chat_dirs)?
         }
         Provider::Codex => codex_launch(path, request, session, mcp, branch_id, &images),
-        Provider::Agy => agy_launch(app, path, request, session, mcp, branch_id, &images, &files).await?,
+        Provider::Agy => agy_launch(app, path, request, session, mcp, branch_id, &images).await?,
     };
     launch
         .cmd
@@ -1145,7 +1159,7 @@ async fn start(
     session.updated_at = now;
     session.running = true;
     if !compacting {
-        let mut parts = vec![Part::Text { text: request.prompt.trim().into() }];
+        let mut parts = vec![Part::Text { text: typed }];
         parts.extend(images.iter().map(|i| Part::Image { name: i.name.clone(), file: i.file.clone() }));
         parts.extend(files.iter().map(|f| Part::File { name: f.name.clone(), file: f.file.clone() }));
         session.messages.push(Message {
@@ -1189,7 +1203,11 @@ async fn start(
             let mut last_save = Instant::now();
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+                let unread = live.unread.clone();
                 apply_event(provider, &mut live, &event);
+                if live.unread != unread {
+                    agent_approval::hold(&mcp.1, &live.unread);
+                }
                 if last_emit.elapsed() >= Duration::from_millis(80) {
                     let _ = app.emit(EVENT, &live);
                     last_emit = Instant::now();
@@ -1333,6 +1351,44 @@ fn apply_event(provider: Provider, session: &mut Session, event: &Value) {
         Provider::Codex => apply_codex(session, event),
         Provider::Agy => apply_agy(session, event),
     }
+    let Some(last) = session.messages.last().filter(|m| m.role == "assistant") else { return };
+    let opened = |file: &str, failed: bool| {
+        last.parts.iter().any(|p| matches!(p, Part::Tool { status, detail, .. }
+            if reads(detail, file) && if failed { status == "error" || status == "denied" } else { status == "done" }))
+    };
+    // A later "try again" that cannot open an earlier attachment holds changes back too.
+    let failed: Vec<String> = attachments(session)
+        .filter(|(_, file)| opened(file, true) && !session.unread.iter().any(|u| u == file))
+        .map(|(_, file)| file.to_string())
+        .collect();
+    session.unread.extend(failed);
+    session.unread.retain(|file| !opened(file, false));
+}
+
+/// Every file and picture sent in this chat, as (name shown, name saved).
+fn attachments(session: &Session) -> impl Iterator<Item = (&str, &str)> {
+    session.messages.iter().flat_map(|m| &m.parts).filter_map(|p| match p {
+        Part::File { name, file } | Part::Image { name, file } => Some((name.as_str(), file.as_str())),
+        _ => None,
+    })
+}
+
+/// Whether a tool step's detail names this saved attachment or its text copy.
+fn reads(detail: &str, file: &str) -> bool {
+    let short = |name: String| name.chars().take(120).collect::<String>();
+    detail == short(file.into()) || detail == short(format!("{file}.txt"))
+}
+
+/// The names of attachments this run tried to open and could not.
+fn unopened(session: &Session) -> Vec<String> {
+    let Some(last) = session.messages.last().filter(|m| m.role == "assistant") else { return Vec::new() };
+    let failed = |file: &str| {
+        last.parts.iter().any(|p| matches!(p, Part::Tool { status, detail, .. } if (status == "error" || status == "denied") && reads(detail, file)))
+    };
+    attachments(session)
+        .filter(|(_, file)| session.unread.iter().any(|u| u == file) && failed(file))
+        .map(|(name, _)| name.to_string())
+        .collect()
 }
 
 fn apply_claude(session: &mut Session, event: &Value) {
@@ -1594,6 +1650,7 @@ fn finish(session: &mut Session, ok: bool, stopped: bool, stderr: &str) {
     if let Some(last) = session.messages.last_mut().filter(|m| m.role == "assistant") {
         last.at = chrono::Utc::now().to_rfc3339();
     }
+    let unopened = unopened(session);
     let Some(parts) = reply(session) else { return };
     for part in parts.iter_mut() {
         if let Part::Tool { status, .. } = part {
@@ -1602,9 +1659,19 @@ fn finish(session: &mut Session, ok: bool, stopped: bool, stderr: &str) {
             }
         }
     }
+    if !stopped && !unopened.is_empty() {
+        push_error(parts, &format!(
+            "Lampiran {} tidak bisa dibuka asisten, jadi tidak ada data yang diubah dari file itu. Kirim ulang filenya, atau tempel isinya sebagai teks atau gambar.",
+            unopened.join(", ")
+        ));
+    }
     let has_error = parts.iter().any(|p| matches!(p, Part::Error { .. }));
+    let answered = parts.iter().any(|p| matches!(p, Part::Text { .. } | Part::Notice { .. }));
     if stopped {
         push_error(parts, "Dihentikan.");
+    } else if !has_error && ok && !parts.is_empty() && !answered {
+        // Tool steps and then silence would otherwise look like nothing happened.
+        push_error(parts, "Asisten berhenti tanpa jawaban. Coba kirim ulang pesannya.");
     } else if !has_error && (!ok || parts.is_empty()) {
         let tail: String = {
             let clean = without_noise(stderr);
@@ -1681,7 +1748,7 @@ mod tests {
     fn claude_is_started_with_no_shell_and_only_kivo_tools() {
         let tmp = scratch();
         let s = session();
-        let launch = claude_launch(&tmp, None, Path::new("claude"), &request("claude"), &s, &mcp(), "branch_001", &[], &[]).unwrap();
+        let launch = claude_launch(&tmp, None, Path::new("claude"), &request("claude"), &s, &mcp(), "branch_001", &[], &[], &[]).unwrap();
         let config = tmp.join(format!("mcp-{}.json", s.id));
         let list = args(&launch.cmd);
         let expected = [
@@ -1708,7 +1775,7 @@ mod tests {
         req.disabled_tools = vec!["delete_item".into(), "bad name --x".into()];
         let mut s = session();
         s.cli_id = Some("native-1".into());
-        let list = args(&claude_launch(&tmp, None, Path::new("claude"), &req, &s, &mcp(), "branch_001", &[], &[]).unwrap().cmd);
+        let list = args(&claude_launch(&tmp, None, Path::new("claude"), &req, &s, &mcp(), "branch_001", &[], &[], &[]).unwrap().cmd);
         assert_eq!(after(&list, "--tools"), "Read,WebSearch,WebFetch");
         assert_eq!(after(&list, "--allowedTools"), "mcp__kivo,WebSearch,WebFetch");
         assert_eq!(after(&list, "--disallowedTools"), "mcp__kivo__delete_item");
@@ -1788,16 +1855,17 @@ mod tests {
         req.effort = "medium".into();
         let mut s = session();
         s.cli_id = Some("conv-1".into());
-        let launch = agy_command(Path::new("agy"), &req, &s, "branch_001", &[], &[], None, &["other".into()], &tmp).unwrap();
+        let launch = agy_command(Path::new("agy"), &req, &s, "branch_001", &[], None, &["other".into()], &tmp, &tmp).unwrap();
         let list = args(&launch.cmd);
         assert_eq!(list[0], "--print=Halo\n\n(Do not use the internet for this reply.)");
         assert_eq!(&list[1..4], ["--output-format", "stream-json", "--settings"]);
         assert_eq!(after(&list, "--model"), "gemini-4-hydrogen-medium");
         assert_eq!(after(&list, "--conversation"), "conv-1");
+        let chat = format!("read_file({}/*)", tmp.to_string_lossy().replace('\\', "/"));
         assert_eq!(
             settings(&list),
             json!({ "permissions": {
-                "allow": ["mcp(kivo/*)"],
+                "allow": ["mcp(kivo/*)", chat],
                 "deny": ["command(*)", "write_file(*)", "execute_url(*)", "mcp(other/*)", "read_url(*)"],
             }})
         );
@@ -1810,7 +1878,7 @@ mod tests {
         let tmp = scratch();
         let mut req = request("agy");
         req.prompt = "x".repeat(LONG_PROMPT + 1);
-        let list = args(&agy_command(Path::new("agy"), &req, &session(), "branch_001", &[], &[], None, &[], &tmp).unwrap().cmd);
+        let list = args(&agy_command(Path::new("agy"), &req, &session(), "branch_001", &[], None, &[], &tmp, &tmp).unwrap().cmd);
         assert!(list[0].len() < 1000 && list[0].contains("too long to pass here"));
         let written: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().collect();
         assert_eq!(written.len(), 1);
@@ -1903,6 +1971,7 @@ mod tests {
             usage_seen: false,
             source: String::new(),
             schema: SESSION_SCHEMA,
+            unread: Vec::new(),
         }
     }
 
@@ -1927,6 +1996,70 @@ mod tests {
                 Part::File { name, .. } => format!("file:{}", name),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_follow_up_without_attachments_may_still_open_the_chats_files() {
+        let (files, images) = (Path::new(r"C:\Users\Second PC\kivo\ai\files\s1"), Path::new(r"C:\Users\Second PC\kivo\ai\images\s1"));
+        let launch = agy_command(Path::new("agy"), &request("agy"), &session(), "branch_001", &[], None, &[], files, images).unwrap();
+        let sent = args(&launch.cmd);
+        let settings = after(&sent, "--settings");
+        for folder in ["files", "images"] {
+            assert!(settings.contains(&format!("read_file(C:/Users/Second PC/kivo/ai/{folder}/s1/*)")), "{settings}");
+        }
+        let (_, allowed) = claude_tool_rules(false, None, &[files.into(), images.into()]);
+        assert!(allowed.contains(&"Read(//C/Users/Second PC/kivo/ai/files/s1/**)".to_string()), "{allowed:?}");
+    }
+
+    fn with_attachment(provider: Provider, state: &str) -> Session {
+        let mut s = session();
+        s.messages.insert(0, Message {
+            role: "user".into(),
+            parts: vec![Part::File { name: "faktur azira.pdf".into(), file: "ab12-faktur_azira.pdf".into() }],
+            compact: false,
+            at: String::new(),
+        });
+        s.unread = vec!["ab12-faktur_azira.pdf".into()];
+        let step = serde_json::json!({ "event": "step_update", "step_update": {
+            "step_index": 2, "state": state, "step_type": "tool", "tool_name": "read_file",
+            "tool_info": { "parameters": { "Path": "C:/Users/Second PC/AppData/Roaming/com.kivo.app/ai/files/s1/ab12-faktur_azira.pdf.txt" } } } });
+        apply_event(provider, &mut s, &step);
+        s
+    }
+
+    #[test]
+    fn an_attachment_counts_as_read_only_when_opening_it_worked() {
+        assert!(with_attachment(Provider::Agy, "DONE").unread.is_empty());
+        assert_eq!(with_attachment(Provider::Agy, "ERROR").unread, ["ab12-faktur_azira.pdf"]);
+    }
+
+    #[test]
+    fn only_a_retry_that_fails_holds_back_a_later_message() {
+        // Nothing owed by the new message: typed values may be recorded.
+        let mut s = with_attachment(Provider::Agy, "DONE");
+        s.messages.push(Message { role: "assistant".into(), parts: Vec::new(), compact: false, at: String::new() });
+        apply_event(Provider::Agy, &mut s, &serde_json::json!({ "event": "step_update", "step_update": { "step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": "ok" } }));
+        assert!(s.unread.is_empty());
+        // The same reply tries the old file again and cannot: held.
+        apply_event(Provider::Agy, &mut s, &serde_json::json!({ "event": "step_update", "step_update": {
+            "step_index": 2, "state": "ERROR", "step_type": "tool", "tool_name": "read_file",
+            "tool_info": { "parameters": { "Path": "C:/x/ab12-faktur_azira.pdf" } } } }));
+        assert_eq!(s.unread, ["ab12-faktur_azira.pdf"]);
+    }
+
+    #[test]
+    fn a_failed_attachment_is_reported_by_its_name() {
+        let mut s = with_attachment(Provider::Agy, "ERROR");
+        finish(&mut s, true, false, "");
+        let said = format!("{:?}", s.messages.last().unwrap().parts);
+        assert!(said.contains("Lampiran faktur azira.pdf tidak bisa dibuka") && !said.contains("AppData"), "{said}");
+    }
+
+    #[test]
+    fn steps_without_an_answer_are_not_left_blank() {
+        let mut s = with_attachment(Provider::Agy, "DONE");
+        finish(&mut s, true, false, "");
+        assert!(format!("{:?}", s.messages.last().unwrap().parts).contains("berhenti tanpa jawaban"));
     }
 
     #[test]
@@ -2057,7 +2190,7 @@ mod tests {
         let (tools, allowed) = claude_tool_rules(
             false,
             Some(Path::new(r"C:\Users\demo")),
-            Some(Path::new(r"C:\Users\demo\AppData\Roaming\kivo\ai\files\s1")),
+            &[PathBuf::from(r"C:\Users\demo\AppData\Roaming\kivo\ai\files\s1")],
         );
         assert_eq!(tools, ["Read"]);
         assert!(allowed.contains(&"mcp__kivo".to_string()));

@@ -31,6 +31,10 @@ const PHASE_LABEL: Record<Phase, string> = {
   writing: 'Menulis jawaban',
 };
 
+/** What the user typed. Chats saved before 1.9.7 also stored the note Kivo adds for the assistant. */
+const typedText = (parts: Part[]) =>
+  parts.map((p) => (p.type === 'text' ? p.text : '')).join('').split('\n\n(The user attached files from their PC.')[0];
+
 /** What the assistant is doing right now, from what it has produced so far. */
 export function phaseOf(parts: Part[]): Phase {
   if (parts.length === 0) return 'waiting';
@@ -319,7 +323,7 @@ export default function ChatMessages({ sessionId, messages, running }: { session
                           )}
                         </div>
                       )}
-                      <p className="whitespace-pre-wrap break-words">{m.parts.map((p) => (p.type === 'text' ? p.text : '')).join('')}</p>
+                      <p className="whitespace-pre-wrap break-words">{typedText(m.parts)}</p>
                       {clock(m.at) && <p className="mt-0.5 text-right text-[11px] text-dim tnum">{clock(m.at)}</p>}
                     </div>
                   </div>

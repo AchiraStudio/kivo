@@ -48,7 +48,7 @@ pub(crate) fn clean_name(name: &str) -> String {
     if cleaned.trim().is_empty() { "gambar".into() } else { cleaned }
 }
 
-fn images_dir(app: &AppHandle, session_id: &str) -> Result<PathBuf, String> {
+pub(crate) fn images_dir(app: &AppHandle, session_id: &str) -> Result<PathBuf, String> {
     if session_id.is_empty() || !session_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Err("Chat tidak valid".into());
     }

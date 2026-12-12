@@ -496,6 +496,12 @@ async fn handle_mcp_rpc(
             }
 
             let is_write = is_write_tool(tool_name);
+            if !is_read_only_tool(tool_name) && super::agent_approval::cannot_preview(tool_name, &args) {
+                return rpc_ok(
+                    id,
+                    json!({ "content": [{ "type": "text", "text": format!("Error: {} has no preview, so nothing was done. Call it again without dry_run to save it; the user is asked to approve first.", tool_name) }], "isError": true }),
+                );
+            }
             // Anything that is not plainly a read needs approval, even a tool missing from the write list.
             if agent_run && !is_read_only_tool(tool_name) && !super::agent_approval::is_preview(tool_name, &args) {
                 if let Err(message) =

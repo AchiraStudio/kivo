@@ -30,6 +30,8 @@ struct Run {
     session_id: String,
     approve_all: bool,
     tools: HashSet<String>,
+    /// Attachments the assistant has not managed to read yet.
+    unread: Vec<String>,
 }
 
 struct Slot {
@@ -67,9 +69,18 @@ pub struct ApprovalView {
 pub fn mint(session_id: &str) -> String {
     let token = format!("kivo_ag_{}", Uuid::new_v4().simple());
     if let Ok(mut runs) = RUNS.lock() {
-        runs.insert(token.clone(), Run { session_id: session_id.into(), approve_all: false, tools: HashSet::new() });
+        runs.insert(token.clone(), Run { session_id: session_id.into(), approve_all: false, tools: HashSet::new(), unread: Vec::new() });
     }
     token
+}
+
+/// While any attachment is unread nothing may be changed, so no record is made from guessed contents.
+pub fn hold(token: &str, unread: &[String]) {
+    if let Ok(mut runs) = RUNS.lock() {
+        if let Some(run) = runs.get_mut(token) {
+            run.unread = unread.to_vec();
+        }
+    }
 }
 
 /// The run ended: its token stops working, what was remembered is forgotten, and anything still
@@ -127,13 +138,27 @@ pub fn is_destructive(tool: &str) -> bool {
     tool.starts_with("delete_") || tool.starts_with("cancel_") || tool.starts_with("remove_")
 }
 
+/// The only tool that honours `dry_run`. Every other one ignores it and saves.
+const PREVIEWS: &str = "bulk_update_items";
+
+fn asks_dry_run(args: &Value) -> Option<bool> {
+    match args.get("dry_run")? {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => Some(n.as_f64() != Some(0.0)),
+        _ => None,
+    }
+}
+
 /// A preview changes nothing, so it needs no approval. `bulk_update_items` previews by default
 /// when it is a formula (`adjust`) and applies by default when it is a list of `updates`.
 pub fn is_preview(tool: &str, args: &Value) -> bool {
-    match args.get("dry_run") {
-        Some(Value::Bool(b)) => *b,
-        _ => tool == "bulk_update_items" && args.get("adjust").is_some() && args.get("updates").is_none(),
-    }
+    let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+    tool == PREVIEWS && asks_dry_run(args).unwrap_or_else(|| given("adjust") && !given("updates"))
+}
+
+/// A change asked for as a preview by a tool that has none: running it would save for real.
+pub fn cannot_preview(tool: &str, args: &Value) -> bool {
+    tool != PREVIEWS && asks_dry_run(args) == Some(true)
 }
 
 fn granted(token: &str, tool: &str) -> bool {
@@ -145,6 +170,12 @@ fn granted(token: &str, tool: &str) -> bool {
 
 /// Waits for the user. `Ok(())` means go ahead; `Err` is the message the assistant gets back.
 pub async fn ask<R: Runtime>(app: &AppHandle<R>, pool: &SqlitePool, token: &str, tool: &str, args: &Value) -> Result<(), String> {
+    let unread = RUNS.lock().ok().and_then(|r| r.get(token).map(|run| run.unread.join(", "))).unwrap_or_default();
+    if !unread.is_empty() {
+        return Err(format!(
+            "Lampiran belum terbaca ({unread}), jadi tidak ada yang diubah. Buka dulu file itu. Kalau tidak bisa, beri tahu pengguna dan minta file dikirim ulang atau isinya ditempel; jangan menebak."
+        ));
+    }
     let destructive = is_destructive(tool);
     if !destructive && granted(token, tool) {
         return Ok(());
@@ -449,6 +480,16 @@ mod tests {
     }
 
     #[test]
+    fn dry_run_does_not_skip_approval_on_a_tool_that_would_save_anyway() {
+        for tool in ["receive_goods_direct", "delete_item", "create_sale"] {
+            assert!(!is_preview(tool, &json!({ "dry_run": true })), "{tool}");
+            assert!(cannot_preview(tool, &json!({ "dry_run": true })), "{tool}");
+            assert!(!cannot_preview(tool, &json!({ "dry_run": false })), "{tool}");
+        }
+        assert!(!cannot_preview("bulk_update_items", &json!({ "dry_run": true })));
+    }
+
+    #[test]
     fn deleting_is_never_remembered() {
         assert!(is_destructive("delete_item"));
         assert!(is_destructive("cancel_purchase_order"));
@@ -472,6 +513,17 @@ mod tests {
         assert_eq!(Scope::parse("tool"), Scope::Tool);
         assert_eq!(Scope::parse("all"), Scope::All);
         assert_eq!(Scope::parse("whatever"), Scope::Once);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_changed_while_an_attachment_is_unread() {
+        let app = tauri::test::mock_app();
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let token = mint("chat-unread");
+        hold(&token, &["ab12-faktur.pdf".into()]);
+        let refused_with = ask(app.handle(), &pool, &token, "receive_goods", &json!({})).await.unwrap_err();
+        assert!(refused_with.contains("ab12-faktur.pdf") && refused_with.contains("tidak ada yang diubah"), "{refused_with}");
+        assert!(list().iter().all(|v| v.session_id != "chat-unread"), "the user must not even be asked");
     }
 
     #[tokio::test]
