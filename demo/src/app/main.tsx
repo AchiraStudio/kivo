@@ -7,6 +7,7 @@ import { ThemeProvider } from '../../../src/components/ThemeProvider';
 import { ToastProvider } from '../../../src/components/ui/Toast';
 import { installMockHost } from '../mock/host';
 import { useSyncStore } from '../../../src/store/SyncStore';
+import { useAuthStore } from '../../../src/store/AuthStore';
 import { cancelScene, playScene } from './autoplay';
 import { SCENES } from './scenes';
 import { forwardIdleWheel, installFrameGuards } from './frameGuards';
@@ -26,8 +27,6 @@ const host = installMockHost();
 try {
   localStorage.setItem('kivo-theme', theme);
   localStorage.setItem('kivo_host_url', 'http://192.168.1.8:3699'); // shown in the UI; the mock host answers by path
-  localStorage.removeItem('kivo-auth'); // always start from the "joined the host" path
-  localStorage.removeItem('kivo_skip_auto_join');
   localStorage.removeItem('pos-storage');
   localStorage.setItem('kivo_sidebar_collapsed', 'false');
   sessionStorage.setItem('kivo_tour_done', '1');
@@ -36,6 +35,9 @@ try {
 }
 document.documentElement.classList.remove('light', 'dark');
 document.documentElement.classList.add(theme);
+
+// Start signed in as the demo owner: a visitor has no account to type.
+useAuthStore.getState().setAuth(host.session.token, host.session.user);
 
 // "android": run as the Android app (client mode) so the phone-only screens appear for real.
 if (device === 'android') {

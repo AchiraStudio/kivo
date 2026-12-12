@@ -1,3 +1,4 @@
+import type { UserInfo } from '../../../src/store/AuthStore';
 // A tiny in-browser "Kivo host". The real Kivo UI already knows how to talk to a cashier PC over
 // /api/lan/*; here those requests are answered from memory, so the demo runs the genuine app
 // (same components, same design) with no backend, no install and no account.
@@ -11,6 +12,8 @@ const DEMO_TOKEN = 'demo-session-token';
 export interface MockHost {
   db: Db;
   setOnline: (online: boolean) => void;
+  /** The signed-in demo owner. */
+  session: { token: string; user: UserInfo };
   isOnline: () => boolean;
 }
 
@@ -937,7 +940,6 @@ export function installMockHost(): MockHost {
       return json({ app: 'kivo', version: __APP_VERSION__, device_name: 'Kasir Utama', role: 'parent', workspace_id: '', items_count: db.items.length, sales_count: db.sales.length });
     }
     if (path === '/api/lan/version') return json({ version });
-    if (path === '/api/lan/active_session') return json({ success: true, token: DEMO_TOKEN, user: sessionUser });
     if (path === '/api/lan/poll') {
       const since = Number(url.searchParams.get('version') || 0);
       if (version > since) return json({ version, changed: since > 0, table: 'sales' });
@@ -965,6 +967,7 @@ export function installMockHost(): MockHost {
 
   return {
     db,
+    session: { token: DEMO_TOKEN, user: sessionUser },
     setOnline: (v) => {
       online = v;
     },
