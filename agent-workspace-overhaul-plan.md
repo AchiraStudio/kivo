@@ -14,6 +14,21 @@
 
 ---
 
+## Phase 0 results (2026-12-12): read this first
+
+The audit is in [`docs/agent-workspace-audit.md`](docs/agent-workspace-audit.md). Where it disagrees with the text below, **the audit wins**:
+
+- An optional PTY terminal already exists (`bc8ea7e`). Most of Phase 6 is built; finish the open items in audit section 6. It does not yet hand off a chat session.
+- How each provider meets the section 4.4 runtime contract, and what is still unverified, is in audit section 12.
+- Antigravity does not need global MCP config changes: use `<workspace>/.agents/mcp_config.json`, or `mcpServers` with `agy acp`.
+- Antigravity has `agy acp` (cancel, permission requests, per-session MCP). Use it for the Developer Workspace only; the Business Assistant stays on print mode until deny rules can be enforced under ACP.
+- Claude Code: keep the installed CLI as a persistent `-p` stream-json process with `--permission-prompt-tool`. Do not adopt the Agent SDK.
+- The SQLite event store is not a prerequisite for persistent transports.
+- Before Phase 1, fix the security findings the repository owner holds privately.
+- Phase 1 has **not** been approved or started.
+
+---
+
 ## 1. Executive Summary
 
 Kivo already contains a substantial multi-provider AI integration. It detects Claude Code, Codex, and Antigravity; launches provider-specific headless commands; streams structured output; persists Kivo chat history; resumes provider conversations; integrates Kivo's MCP server; supports approvals, policies, attachments, usage reporting, scheduled tasks, and imported chats.
