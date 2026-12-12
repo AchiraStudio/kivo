@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Loader2, Lock, User, Eye, EyeOff, Store, Sun, Moon, Radio, Server } from 'lucide-react';
+import { Loader2, Lock, User, Eye, EyeOff, Store, Sun, Moon, Radio, Globe, Wifi } from 'lucide-react';
 import { loginUser } from '../../lib/api';
 import { useAuthStore } from '../../store/AuthStore';
 import { supabase } from '../../lib/supabase';
@@ -64,7 +64,7 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
       }
       throw new Error('Belum ada sesi aktif di komputer host.');
     } catch (err: any) {
-      setError(`Gagal terhubung ke host: ${err.message || err}`);
+      setError(`Gagal mengikuti sesi kasir: ${err.message || err}`);
     } finally {
       setSyncingHost(false);
     }
@@ -105,7 +105,11 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
               {onChangeHost && (
                 <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg bg-muted/60 border border-line">
                   <span className="flex items-center gap-2 min-w-0 text-xs text-dim">
-                    <Server size={14} className="text-success shrink-0" />
+                    {getHostUrl().startsWith('https:') ? (
+                      <Globe size={14} className="text-primary shrink-0" aria-label="Online lewat Cloudflare" />
+                    ) : (
+                      <Wifi size={14} className="text-success shrink-0" aria-label="Wi-Fi" />
+                    )}
                     <span className="font-mono text-heading truncate">{getHostUrl().replace(/^https?:\/\//, '')}</span>
                   </span>
                   <button
@@ -126,7 +130,7 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
                 disabled={syncingHost}
               >
                 {syncingHost ? <Loader2 size={14} className="animate-spin" /> : <Radio size={14} className="text-primary" />}
-                Masuk dari Host LAN
+                Ikut sesi kasir yang sedang masuk
               </Button>
             </div>
           )}

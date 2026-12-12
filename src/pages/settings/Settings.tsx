@@ -661,7 +661,7 @@ export default function Settings() {
     ...(can('settings.general') ? [{ id: 'system' as TabType, label: 'Umum', icon: Sliders }] : []),
     ...(can('settings.hardware') ? [{ id: 'hardware' as TabType, label: 'Hardware POS', icon: Printer }] : []),
     ...(can('settings.database') ? [{ id: 'sync' as TabType, label: 'Cloud & Workspace', icon: Globe, badge: syncStatus?.pending_count ? syncStatus.pending_count : undefined }] : []),
-    { id: 'lan' as TabType, label: 'Jaringan LAN', icon: Network },
+    { id: 'lan' as TabType, label: 'Jaringan & Online', icon: Network },
     { id: 'whatsapp' as TabType, label: 'WhatsApp', icon: MessageCircle },
     { id: 'mcp' as TabType, label: 'MCP & AI', icon: Cpu },
     ...((can('settings.users') || isAdmin) ? [{ id: 'users' as TabType, label: 'Pengguna', icon: UserCheck }] : []),

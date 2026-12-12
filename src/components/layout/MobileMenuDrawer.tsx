@@ -189,7 +189,7 @@ export default function MobileMenuDrawer({
             className="w-full min-h-[52px] flex items-center gap-3 px-4 rounded-2xl border border-line bg-card text-sm font-bold text-heading cursor-pointer active:bg-muted"
           >
             <QrCode size={19} strokeWidth={1.8} className="text-primary" />
-            QR Akses LAN
+            QR Akses HP (online)
           </button>
         )}
 

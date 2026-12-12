@@ -148,7 +148,7 @@ const pCustomer: Scene = async (c) => {
 const pConnect: Scene = async (c) => {
   if (localStorage.getItem('kivo_mobile_mode') === 'client') return; // already connected after the reload
   await c.wait(900);
-  await c.type('input[aria-label="Alamat komputer kasir"]', '192.168.1.8');
+  await c.type('input[aria-label^="Link online"]', '192.168.1.8');
   await c.wait(500);
   sessionStorage.setItem('demo_connected', '1');
   await c.click('button[type="submit"]', /Hubungkan/);

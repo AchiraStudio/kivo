@@ -293,6 +293,7 @@ pub fn run() {
             commands::lan::get_lan_status,
             commands::lan::get_lan_peers,
             commands::lan::scan_lan_subnet,
+            commands::lan::discover_kivo_hosts,
             commands::lan::set_lan_role,
             commands::lan::set_lan_device_name,
             commands::lan::set_lan_auto_connect,

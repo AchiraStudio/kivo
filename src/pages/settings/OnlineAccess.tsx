@@ -1,6 +1,7 @@
 // Settings > Jaringan: reach the main PC from anywhere, or connect this PC to one.
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Database, Globe, KeyRound, Loader2, Link2, Power, RefreshCw } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import { Check, Copy, Database, Globe, KeyRound, Loader2, Link2, Power, RefreshCw, Smartphone } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import ConfirmModal from '../../components/ui/ConfirmModal';
 import Modal from '../../components/ui/Modal';
@@ -93,9 +94,9 @@ function Host({ token }: { token: string }) {
           <Globe size={18} />
         </div>
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-bold text-heading">Akses online</h2>
+          <h2 className="text-sm font-bold text-heading">Akses online (Cloudflare)</h2>
           <p className="text-xs text-dim mt-0.5">
-            Buka Kivo ini dari mana saja lewat satu link: HP, laptop, atau cabang lain. Gratis lewat Cloudflare, tanpa akun.
+            Satu link dan satu QR untuk HP Android, laptop, atau cabang lain, dari Wi-Fi mana pun. Gratis lewat Cloudflare, tanpa akun.
           </p>
         </div>
         {on ? (
@@ -123,12 +124,21 @@ function Host({ token }: { token: string }) {
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-heading">Link online</label>
             <CopyField value={status.link} label="Link online" />
+            <div className="flex items-center gap-4 p-3 rounded-lg border border-line bg-muted/40">
+              <div className="p-2 bg-white rounded-md border border-line shrink-0">
+                <QRCodeSVG value={status.link} size={104} level="M" />
+              </div>
+              <div className="text-xs text-dim space-y-1 min-w-0">
+                <p className="flex items-center gap-1.5 font-semibold text-heading"><Smartphone size={13} /> Scan dari aplikasi Kivo Android</p>
+                <p>Buka Kivo di HP, ketuk <span className="font-semibold text-heading">Scan QR online</span>. Untuk masuk otomatis sebagai Anda, pakai ikon QR di bilah atas.</p>
+              </div>
+            </div>
             <p className="text-xs text-warning">
               Siapa pun yang punya link ini bisa membuka data toko. Bagikan hanya ke orang tepercaya.
             </p>
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-heading">Link untuk PC di Wi-Fi yang sama</label>
+            <label className="text-xs font-semibold text-heading">Alamat Wi-Fi (untuk PC lain di jaringan yang sama; HP Android menemukannya otomatis)</label>
             <CopyField value={status.wifiLink} label="Link Wi-Fi" />
           </div>
           <Button variant="outline" size="sm" onClick={() => setConfirmKey(true)}>

@@ -903,6 +903,16 @@ export function installMockHost(): MockHost {
       peers_count: 3,
       is_server_running: true,
     }),
+    online_status: () => ({
+      phase: 'on',
+      link: 'https://kasir-demo.trycloudflare.com/?key=demo-key',
+      wifiLink: 'http://192.168.1.8:3699/?key=demo-key',
+      error: '',
+      fixedUrl: '',
+      hasTunnelToken: false,
+      autoStart: true,
+    }),
+    discover_kivo_hosts: () => [{ device_name: 'Kasir Utama', ip_address: '192.168.1.8', http_port: 3699, role: 'parent' }],
     get_lan_peers: () => [
       { device_id: 'p1', device_name: 'Kasir Utama', role: 'parent', ip_address: '192.168.1.8', http_port: 3699, workspace_id: 'ws_demo', last_seen: Date.now(), is_self: true, is_paired: true },
       { device_id: 'p2', device_name: 'HP Kasir Rizky', role: 'child', ip_address: '192.168.1.21', http_port: 3699, workspace_id: 'ws_demo', last_seen: Date.now(), is_self: false, is_paired: true },

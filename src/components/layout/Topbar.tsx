@@ -320,7 +320,7 @@ export default function Topbar({
                       onOpenHostQr();
                     }}
                   >
-                    <QrCode size={14} strokeWidth={1.75} /> QR akses LAN
+                    <QrCode size={14} strokeWidth={1.75} /> QR akses HP (online)
                   </button>
                 )}
               </div>

@@ -48,7 +48,9 @@ if (device === 'android') {
     metadata: {},
     transformCallback: () => 0,
     invoke: async (cmd: string) =>
-      cmd === 'check_for_updates'
+      cmd === 'discover_kivo_hosts'
+        ? [{ device_name: 'Kasir Utama', ip_address: '192.168.1.8', http_port: 3699, role: 'parent' }]
+        : cmd === 'check_for_updates'
         ? {
             has_update: params.get('update') !== '0',
             current_version: __APP_VERSION__,

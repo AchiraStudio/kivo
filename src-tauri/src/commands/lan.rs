@@ -2100,6 +2100,64 @@ pub async fn scan_lan_subnet(
     get_lan_peers(state).await
 }
 
+/// A Kivo PC found on this Wi-Fi by `discover_kivo_hosts`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FoundHost {
+    pub device_name: String,
+    pub ip_address: String,
+    pub http_port: u16,
+    pub role: String,
+}
+
+/// Asks every address of `prefix` ("192.168.1.") on `port` whether it is a Kivo PC.
+async fn probe_subnet(prefix: &str, port: u16, timeout: Duration) -> Vec<FoundHost> {
+    let Ok(client) = reqwest::Client::builder().timeout(timeout).build() else { return Vec::new() };
+    let mut join_set = tokio::task::JoinSet::new();
+    for host in 1..=254u32 {
+        let ip = format!("{}{}", prefix, host);
+        let client = client.clone();
+        join_set.spawn(async move {
+            let info = client.get(format!("http://{}:{}/api/lan/info", ip, port)).send().await.ok()?;
+            if !info.status().is_success() {
+                return None;
+            }
+            let info = info.json::<serde_json::Value>().await.ok()?;
+            if info.get("app").and_then(|v| v.as_str()) != Some("kivo") {
+                return None;
+            }
+            Some(FoundHost {
+                device_name: info.get("device_name").and_then(|v| v.as_str()).unwrap_or("Kasir").to_string(),
+                ip_address: ip,
+                http_port: info.get("http_port").and_then(|v| v.as_u64()).unwrap_or(port as u64) as u16,
+                role: info.get("role").and_then(|v| v.as_str()).unwrap_or("parent").to_string(),
+            })
+        });
+    }
+    let mut found = Vec::new();
+    while let Some(res) = join_set.join_next().await {
+        if let Ok(Some(host)) = res {
+            found.push(host);
+        }
+    }
+    found.sort_by(|a, b| (a.role != "parent", &a.device_name).cmp(&(b.role != "parent", &b.device_name)));
+    found
+}
+
+/// Finds Kivo PCs on the same Wi-Fi. Needs no database, so the Android app can call it before
+/// it is connected to anything. Skips this device itself.
+#[tauri::command]
+pub async fn discover_kivo_hosts() -> Result<Vec<FoundHost>, String> {
+    let local = get_local_ip();
+    let parts: Vec<&str> = local.split('.').collect();
+    if parts.len() != 4 || local.starts_with("127.") {
+        return Ok(Vec::new());
+    }
+    let prefix = format!("{}.{}.{}.", parts[0], parts[1], parts[2]);
+    let mut found = probe_subnet(&prefix, DEFAULT_HTTP_PORT, Duration::from_millis(900)).await;
+    found.retain(|h| h.ip_address != local);
+    Ok(found)
+}
+
 #[tauri::command]
 pub async fn set_lan_role(role: String, state: tauri::State<'_, crate::AppState>) -> Result<(), String> {
     let normalized = if role.to_lowercase() == "parent" { "parent" } else { "child" };
@@ -2757,6 +2815,25 @@ pub async fn lan_remote_print_receipt(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn discovery_finds_a_kivo_pc_and_ignores_other_servers() {
+        use axum::{routing::get, Router};
+        let kivo = Router::new().route(
+            "/api/lan/info",
+            get(|| async { Json(serde_json::json!({ "app": "kivo", "device_name": "Kasir Depan", "role": "parent", "http_port": 3699 })) }),
+        );
+        let other = Router::new().route("/api/lan/info", get(|| async { Json(serde_json::json!({ "app": "printer" })) }));
+        let a = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
+        let port = a.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(a, kivo).await.ok() });
+        let b = tokio::net::TcpListener::bind(format!("127.0.0.3:{}", port)).await.unwrap();
+        tokio::spawn(async move { axum::serve(b, other).await.ok() });
+
+        let found = probe_subnet("127.0.0.", port, Duration::from_millis(800)).await;
+        assert_eq!(found.len(), 1, "{:?}", found);
+        assert_eq!((found[0].ip_address.as_str(), found[0].device_name.as_str()), ("127.0.0.2", "Kasir Depan"));
+    }
+
     use super::*;
 
     #[test]
