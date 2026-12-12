@@ -7,6 +7,7 @@ import KivoLogo from '../../components/common/KivoLogo';
 import { useTheme } from '../../components/ThemeProvider';
 import { isRemoteClient, isMobilePlatform, getHostUrl, hostHeaders, clearSkipAutoJoin } from '../../lib/runtime';
 import Button from '../../components/ui/Button';
+import ReportsModal from '../ai/ReportsModal';
 
 interface LoginPageProps {
   onOpenSetupWizard?: () => void;
@@ -24,6 +25,7 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [syncingHost, setSyncingHost] = useState(false);
+  const [showReport, setShowReport] = useState(false);
   const { setAuth } = useAuthStore();
   const { theme, setTheme } = useTheme();
 
@@ -190,6 +192,16 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
             Masuk
           </Button>
 
+          {!isRemoteClient() && (
+          <button
+            type="button"
+            onClick={() => setShowReport(true)}
+            className="w-full text-center text-xs font-semibold text-dim hover:text-heading underline underline-offset-2 cursor-pointer py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+          >
+            Laporkan masalah atau minta fitur (tanpa akun)
+          </button>
+          )}
+
           {onOpenSetupWizard && (
             <div className="pt-2 border-t border-line">
               <Button
@@ -206,6 +218,7 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
           )}
         </form>
       </div>
+      {showReport && <ReportsModal token={null} owner={false} onClose={() => setShowReport(false)} />}
     </div>
   );
 }

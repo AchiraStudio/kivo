@@ -172,6 +172,10 @@ export const REPORT_KINDS: { id: ReportKind; label: string }[] = [
 export const REPORT_SOURCE: Record<Report['source'], string> = { agent: 'Dilaporkan AI', auto: 'Otomatis', user: 'Pengguna' };
 export const addReport = (token: string, kind: ReportKind, title: string, details: string) =>
   invoke<Report>('report_add', { token, kind, title, details });
+/** Works without an account or a sign-in. */
+export const submitReport = (kind: ReportKind, title: string, details: string) =>
+  invoke<void>('report_submit', { kind, title, details });
+export const openReportOnGithub = (token: string, id: string) => invoke<void>('report_open_github', { token, id });
 export const listReports = (token: string) => invoke<Report[]>('report_list', { token });
 export const setReportStatus = (token: string, id: string, status: 'open' | 'done') =>
   invoke<void>('report_set_status', { token, id, status });

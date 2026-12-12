@@ -1,13 +1,14 @@
 // Bug reports, feature requests and fix requests. Everyone can send one; the owner reads them here.
 // The assistants file them too (report_issue), and Kivo files one by itself when an assistant run fails.
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, RotateCcw, Trash2 } from 'lucide-react';
+import { Check, Copy, ExternalLink, RotateCcw, Trash2 } from 'lucide-react';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import Select from '../../components/ui/Select';
 import { toast } from '../../components/ui/Toast';
 import {
-  addReport, deleteReport, listReports, Report, ReportKind, REPORT_KINDS, REPORT_SOURCE, setReportStatus,
+  addReport, deleteReport, listReports, openReportOnGithub, Report, ReportKind, REPORT_KINDS, REPORT_SOURCE, setReportStatus,
+  submitReport,
 } from '../../lib/agent';
 
 type Filter = 'open' | 'done' | 'all';
@@ -30,7 +31,8 @@ export function reportsToMarkdown(reports: Report[]): string {
     .join('\n');
 }
 
-export default function ReportsModal({ token, owner, onClose }: { token: string; owner: boolean; onClose: () => void }) {
+/** `token` is null on the sign-in screen: anyone can report there, with no account. */
+export default function ReportsModal({ token, owner, onClose }: { token: string | null; owner: boolean; onClose: () => void }) {
   const [reports, setReports] = useState<Report[] | null>(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<Filter>('open');
@@ -41,7 +43,7 @@ export default function ReportsModal({ token, owner, onClose }: { token: string;
   const [confirmDelete, setConfirmDelete] = useState('');
 
   const load = () => {
-    if (!owner) return;
+    if (!owner || !token) return;
     listReports(token)
       .then((list) => {
         setReports(list);
@@ -56,7 +58,8 @@ export default function ReportsModal({ token, owner, onClose }: { token: string;
   const send = async () => {
     setSending(true);
     try {
-      await addReport(token, kind, title, details);
+      if (token) await addReport(token, kind, title, details);
+      else await submitReport(kind, title, details);
       toast.success('Laporan terkirim');
       setTitle('');
       setDetails('');
@@ -68,7 +71,8 @@ export default function ReportsModal({ token, owner, onClose }: { token: string;
     }
   };
 
-  const act = async (job: Promise<void>) => {
+  const act = async (job: Promise<void> | null) => {
+    if (!job) return;
     try {
       await job;
       load();
@@ -107,7 +111,7 @@ export default function ReportsModal({ token, owner, onClose }: { token: string;
         <section className="space-y-2">
           <h3 className="text-sm font-bold text-heading">Kirim laporan</h3>
           <p className="text-xs text-dim">
-            Asisten AI juga bisa melaporkan sendiri, dan Kivo membuat laporan otomatis kalau asisten gagal menjawab.
+            {token ? 'Asisten AI juga bisa melaporkan sendiri, dan Kivo membuat laporan otomatis kalau asisten gagal menjawab.' : 'Tidak perlu akun. Laporan dibaca oleh pemilik toko.'}
           </p>
           <Select
             ariaLabel="Jenis laporan"
@@ -171,15 +175,24 @@ export default function ReportsModal({ token, owner, onClose }: { token: string;
                         {r.count > 1 ? ` · terjadi ${r.count} kali` : ''}
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      aria-label={`Buka ${r.title} di GitHub sebagai issue baru`}
+                      title="Buka di GitHub sebagai issue baru (belum terkirim sebelum kamu menekan Submit di sana)"
+                      onClick={() => act(token ? openReportOnGithub(token, r.id) : null)}
+                      className="p-2 rounded-md text-dim hover:text-heading hover:bg-muted cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      <ExternalLink size={14} aria-hidden="true" />
+                    </button>
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => act(setReportStatus(token, r.id, r.status === 'open' ? 'done' : 'open'))}
+                      onClick={() => act(token ? setReportStatus(token, r.id, r.status === 'open' ? 'done' : 'open') : null)}
                     >
                       {r.status === 'open' ? <><Check size={13} /> Selesai</> : <><RotateCcw size={13} /> Buka lagi</>}
                     </Button>
                     {confirmDelete === r.id ? (
-                      <Button variant="danger" size="sm" onClick={() => act(deleteReport(token, r.id)).then(() => setConfirmDelete(''))}>
+                      <Button variant="danger" size="sm" onClick={() => act(token ? deleteReport(token, r.id) : null).then(() => setConfirmDelete(''))}>
                         Yakin hapus?
                       </Button>
                     ) : (

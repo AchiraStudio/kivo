@@ -318,6 +318,8 @@ pub fn run() {
             commands::agent_images::agent_image,
             commands::agent_images::agent_fetch_image,
             commands::agent_reports::report_add,
+            commands::agent_reports::report_submit,
+            commands::agent_reports::report_open_github,
             commands::agent_reports::report_list,
             commands::agent_reports::report_set_status,
             commands::agent_reports::report_delete,

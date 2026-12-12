@@ -220,6 +220,97 @@ pub fn run_tool(folder: &Path, name: &str, args: &Value) -> Result<Value, String
     }
 }
 
+// ─── reporting without an account ─────────────────────────────────────────────
+
+/// How many reports one app instance takes per hour from the sign-in screen, where nobody is identified.
+const GUEST_PER_HOUR: usize = 20;
+
+static GUEST_TIMES: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+
+fn guest_allowed() -> bool {
+    let Ok(mut times) = GUEST_TIMES.lock() else { return false };
+    let hour = std::time::Duration::from_secs(3600);
+    times.retain(|t| t.elapsed() < hour);
+    if times.len() >= GUEST_PER_HOUR {
+        return false;
+    }
+    times.push(std::time::Instant::now());
+    true
+}
+
+/// A report from someone who has no account (or is not signed in), e.g. because they cannot sign in.
+/// Only the Tauri window can call this; the shop's network API does not expose it.
+#[tauri::command]
+pub fn report_submit(app: AppHandle, kind: String, title: String, details: String) -> Result<(), String> {
+    if !guest_allowed() {
+        return Err("Terlalu banyak laporan dalam satu jam. Coba lagi nanti.".into());
+    }
+    add(&dir(&app)?, &kind, &title, &details, "user", "Tanpa akun", "").map(|_| ())
+}
+
+/// The page that opens a GitHub issue with a report already written in it, for the owner to look over and send.
+pub fn github_issue_url(report: &Report) -> String {
+    let label = match report.kind.as_str() {
+        "feature" => "Permintaan fitur",
+        "fix" => "Perbaikan",
+        _ => "Bug",
+    };
+    let body = format!(
+        "{}\n\n---\n{} | {} | v{} | dilaporkan {} kali",
+        report.details.chars().take(1500).collect::<String>(),
+        label,
+        report.source,
+        report.app_version,
+        report.count
+    );
+    reqwest::Url::parse_with_params(
+        "https://github.com/AchiraStudio/kivo/issues/new",
+        [("title", format!("[{}] {}", label, report.title)), ("body", body)],
+    )
+    .map(|u| u.to_string())
+    .unwrap_or_else(|_| "https://github.com/AchiraStudio/kivo/issues/new".into())
+}
+
+fn open_in_browser(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://github.com/") {
+        return Err("Alamat tidak diizinkan".into());
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Open GitHub with this report filled in as a new issue. Nothing is sent until the owner submits it there.
+#[tauri::command]
+pub async fn report_open_github(app: AppHandle, token: String, id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let (_, owner) = who(token, &state).await?;
+    if !owner {
+        return Err("Hanya pemilik yang bisa mengirim laporan ke GitHub.".into());
+    }
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Permintaan tidak valid".into());
+    }
+    let report = read_all(&dir(&app)?).into_iter().find(|r| r.id == id).ok_or("Laporan tidak ditemukan")?;
+    open_in_browser(&github_issue_url(&report))
+}
+
 // ─── window commands ──────────────────────────────────────────────────────────
 
 async fn who(token: String, state: &State<'_, AppState>) -> Result<(String, bool), String> {
@@ -324,6 +415,25 @@ mod tests {
         let titles: Vec<&str> = all["reports"].as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap()).collect();
         assert!(titles.contains(&"claude gagal menjawab: Not logged in"), "{:?}", titles);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_github_link_carries_the_report_and_stays_on_github() {
+        let report = Report { kind: "feature".into(), title: "Cetak label & harga".into(), details: "Baris 1\nBaris 2".into(), ..Report::default() };
+        let url = github_issue_url(&report);
+        assert!(url.starts_with("https://github.com/AchiraStudio/kivo/issues/new?title="));
+        assert!(url.contains("Permintaan+fitur") || url.contains("Permintaan%20fitur"), "{url}");
+        assert!(url.contains("label+%26+harga"), "{url}");
+        assert!(open_in_browser("https://evil.example/x").is_err());
+        assert!(open_in_browser("file:///C:/Windows/System32/calc.exe").is_err());
+    }
+
+    #[test]
+    fn guests_are_limited_per_hour() {
+        GUEST_TIMES.lock().unwrap().clear();
+        assert!((0..GUEST_PER_HOUR).all(|_| guest_allowed()));
+        assert!(!guest_allowed());
+        GUEST_TIMES.lock().unwrap().clear();
     }
 
     #[test]
