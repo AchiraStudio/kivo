@@ -2,7 +2,7 @@
 
 > Status: **Planning only — no application code changes authorized**
 >
-> Target UX: **Hybrid** (Chat-first + Native Terminal as first-class workspaces)
+> Target UX: **Chat-first** (Kivo Chat is the primary interface; native CLI remains persistent in the background; Terminal is optional and opened on demand)
 >
 > Provider scope: **Claude Code, Codex CLI, Antigravity CLI — all three**
 >
@@ -20,14 +20,15 @@ Kivo already contains a substantial multi-provider AI integration. It detects Cl
 
 The core limitation is not that Kivo has no session support. It already stores a Kivo session ID and the provider's native conversation/thread ID, then resumes the provider conversation on later turns. The limitation is that **each chat turn is currently a new short-lived CLI process in a non-interactive/headless mode**. That prevents Kivo's chat surface from exposing the full interactive experience of each native agent and makes it difficult to support native terminal workflows, live steering, and provider-specific capabilities.
 
-The overhaul must not replace the existing integration wholesale. It should evolve it into a **hybrid, provider-native agent workspace**:
+The overhaul must not replace the existing integration wholesale. It should evolve it into a **chat-first, provider-native agent workspace**:
 
-1. **Chat Workspace** — a polished Kivo interface for provider-native structured protocols, streaming, approvals, files, diffs, tool activity, and session management.
-2. **Terminal Workspace** — a real interactive provider TUI running inside a managed PTY, preserving native slash commands, shortcuts, prompts, and provider-native screens.
-3. **Shared Session Registry** — one Kivo session identity linked to the provider's native thread/conversation identity, with explicit handoff between Chat and Terminal.
-4. **Provider Adapters** — separate Claude Code, Codex, and Antigravity integrations. Normalize only common lifecycle concepts; do not erase provider-specific features.
-5. **Setup & Diagnostics** — install detection, version checks, authentication status, upgrade guidance, and provider-specific diagnostics.
-6. **Safety Boundaries** — preserve Kivo's existing POS/store-assistant policy and approval model. General coding-agent permissions must be a separate, explicit workspace profile; never silently turn the current store assistant into an unrestricted local coding agent.
+1. **Kivo Chat Workspace (primary)** — the default and complete daily interface: conversational input, streaming, tool activity, approvals, interactive questions, file changes, diffs, session controls, and provider-specific capabilities exposed through supported APIs.
+2. **Persistent Native Agent Runtime** — a long-lived provider process/session managed by Rust. Kivo sends turns and receives structured events without spawning a new CLI process for every message wherever the provider supports a persistent protocol.
+3. **Optional Native Terminal** — an on-demand PTY view for workflows that genuinely require the provider's native TUI, keyboard shortcuts, slash commands, or interactive screens. It is not the default workspace and does not need to remain visible.
+4. **Shared Session Registry** — one Kivo session identity linked to the provider's native thread/conversation identity, with explicit, capability-verified handoff between Chat and Terminal.
+5. **Provider Adapters** — separate Claude Code, Codex, and Antigravity integrations. Normalize only common lifecycle concepts; do not erase provider-specific features.
+6. **Setup & Diagnostics** — install detection, version checks, authentication status, upgrade guidance, and provider-specific diagnostics.
+7. **Safety Boundaries** — preserve Kivo's existing POS/store-assistant policy and approval model. General coding-agent permissions must be a separate, explicit workspace profile; never silently turn the current store assistant into an unrestricted local coding agent.
 
 The first deliverable is a verified audit. **Do not refactor or change production code until Phase 0 is complete and its findings are recorded.**
 
@@ -39,7 +40,8 @@ The first deliverable is a verified audit. **Do not refactor or change productio
 
 - Preserve the existing Kivo POS/ERP application and its current AI business-assistant workflows.
 - Support all three providers from the first planned rollout: Claude Code, Codex, and Antigravity.
-- Make Chat and Terminal first-class modes rather than forcing one interaction model on every provider.
+- Make Kivo Chat the primary interaction surface while keeping the provider-native CLI session alive in the background.
+- Offer the native terminal as an optional, on-demand tool rather than a mandatory or permanently visible workspace.
 - Reuse native provider sessions wherever the provider supports reliable resume/handoff.
 - Stream structured events, progress, tool calls, approvals, file changes, and errors into Chat Workspace.
 - Expose provider-native capabilities when the provider protocol supports them.
@@ -168,44 +170,59 @@ Record all results in `docs/agent-workspace-audit.md` before coding.
 
 ## 4. Target User Experience
 
-### 4.1 Hybrid workspace
+### 4.1 Chat-first workspace (default)
 
-Kivo should have two peer workspaces attached to one session context:
+Kivo Chat is the main product surface. A user should be able to complete normal agent work without ever opening a terminal. The native CLI is a background runtime, not a UI that must be kept visible.
 
-**Chat Workspace**
-- Normal chat composer and message history.
-- Streaming text and structured event timeline.
-- Tool activity with provider-native names and useful status.
-- Approval cards and permission prompts.
-- File attachments and image support where provider supports them.
-- File-change summaries and diff review.
-- Session controls: stop, interrupt, steer, resume, fork, archive.
-- Provider/model/effort selectors based on actual capabilities.
-- Context/usage display only when the provider reports reliable values.
-- Provider-native slash-command palette where the command can be invoked safely through the programmatic interface.
+**Primary Chat Workspace**
+- Normal chat composer and message history; this is the default view whenever a session opens.
+- Live streaming of assistant text and structured provider events.
+- Rich activity timeline for tools, subagents, command execution, file reads/writes, and progress when the provider exposes them.
+- Inline approval cards and interactive-question controls; responses are sent back into the same live provider session.
+- File attachments and image support where the provider supports them.
+- File-change summaries, reviewable diffs, and Git status where available.
+- Session controls: stop, interrupt, steer, resume, fork, archive, and close runtime.
+- Provider/model/effort selectors based on actual runtime capabilities.
+- Context and usage display only when the provider reports reliable values.
+- Capability-aware slash-command palette for commands that can be invoked through the provider's supported programmatic interface. Commands that require a native TUI can offer **Open in Terminal** instead.
+- Clear runtime indicator (Starting / Ready / Working / Waiting for approval / Reconnecting / Stopped) without exposing terminal noise in the conversation.
 
-**Terminal Workspace**
+**Optional Native Terminal (on demand)**
+- Open from a session toolbar action such as **Open Terminal**; never force it at session startup.
 - A real terminal emulator backed by a PTY, not a simulated terminal made from text blocks.
-- Run the provider's native interactive command in the selected project directory.
+- Run or attach to the provider's native interactive command in the selected project directory only through a verified provider-supported resume/handoff path.
 - Preserve alternate-screen applications, cursor movement, colors, Unicode, keyboard input, and terminal resize.
 - Native slash commands, keyboard shortcuts, confirmation prompts, and provider-specific TUI screens remain owned by the provider.
 - Terminal output is not parsed and re-rendered as a fake chat transcript.
-- Provide a clear terminal status bar with provider, process state, working directory, and session identity.
+- Closing the terminal panel must have an explicit policy: detach/close the terminal view without killing the Chat runtime unless the provider architecture requires a handoff or shutdown.
 
-### 4.2 Chat/Terminal handoff contract
+### 4.2 Optional Terminal invocation and handoff contract
 
-Chat and Terminal must share the same **provider-native thread/session identity** whenever the provider supports it. They must not assume the same OS process can be attached to both interfaces.
+Terminal is a secondary tool, not a second always-visible workspace. The Chat runtime remains the source of truth for the Kivo session unless a provider-specific handoff temporarily transfers control.
 
-Handoff behavior:
+1. Opening the terminal must not silently start a second agent against the same native conversation.
+2. If the provider supports attaching a terminal to the same live session, use that documented mechanism.
+3. If it only supports resume after the Chat transport is closed, show a handoff confirmation and preserve the Kivo event history before transferring control.
+4. If safe continuity is unavailable, clearly explain whether Terminal will open a separate session, fork, or resume with limited continuity. Never imply that it is the same live context when it is not.
+5. Returning to Chat must reconnect/resume only through documented provider behavior. If Chat must restart its transport, restore the same native session ID where supported.
+6. Closing the terminal panel should normally detach the view, not stop the background Chat runtime. Process shutdown and panel close are separate actions.
+7. Never attach two independent writers to one provider session unless the provider explicitly supports concurrent clients.
 
-1. If a turn is running in Chat, require the user to wait, interrupt, or explicitly hand off according to provider support.
-2. Persist all Kivo-side events received so far.
-3. Close or detach the current transport only through a provider-supported lifecycle action.
-4. Open/resume the provider-native session in Terminal using the documented resume mechanism.
-5. On return to Chat, reconnect/resume using the provider's supported protocol.
-6. If the provider cannot guarantee a safe handoff, show a clear warning and offer a new session/fork rather than pretending continuity.
 
-Do not attach two independent writers to one provider session unless the provider explicitly supports concurrent clients.
+### 4.4 Persistent background runtime — product contract
+
+The user's mental model must be: **start an agent once, then keep talking to that same agent from Kivo Chat**. Do not expose process spawning as a per-message implementation detail.
+
+- **Start Session** creates a provider runtime and waits for a verified ready/initialized state before enabling the composer.
+- **Send Message** sends a new turn over the existing provider transport/session. It must not create a fresh CLI process for each message when the adapter supports persistence.
+- **Working** streams events into the Chat timeline while the Rust supervisor owns the child process independently of React component mounting and route changes.
+- **Follow-up messages** are routed to the same native session. If the provider does not permit sending while a turn is active, Kivo must queue, reject with a clear explanation, or use a supported steer operation; never silently start a parallel writer.
+- **Interactive input** (approval, question, tool permission, clarification) is represented as a typed event and answered through the provider's protocol, not by typing into an invisible terminal.
+- **Stop Agent** interrupts/stops the provider runtime. **Close Terminal** only closes/detaches the optional terminal surface.
+- **App restart** uses persisted Kivo metadata and provider-native resume support. A persisted session record is not proof that an old OS process survived the app exit; the UI must distinguish resumed native context from a still-live process.
+- **Provider limitation fallback:** if a provider has no supported persistent chat transport, keep its existing headless/resume path as a compatibility fallback and disclose that it is not a continuously running process. Do not simulate persistence with hidden per-turn process launches.
+
+This contract is the primary acceptance target for the overhaul. Terminal parity is secondary and must not delay a working Chat-first experience.
 
 ### 4.3 Session lifecycle states
 
@@ -239,9 +256,11 @@ A provider adapter maps its native states into these common states while retaini
 ```text
 React 19 / TypeScript / Zustand
 ┌───────────────────────────────────────────────────────────────┐
-│ Agent Workspace                                               │
-│  Chat View       Terminal View       Session/Provider Manager │
-│  Event Timeline  PTY Terminal        Approval & Diff UI       │
+│ Kivo Agent Workspace                                          │
+│  PRIMARY: Chat UI                                             │
+│  Timeline · Tool Activity · Approvals · Questions · Diffs     │
+│  OPTIONAL: Terminal Drawer/Panel (opened on demand)           │
+│  Session Sidebar · Provider Setup · Runtime Status            │
 └──────────────────────────────┬────────────────────────────────┘
                                │ Tauri IPC + typed events
 ┌──────────────────────────────▼────────────────────────────────┐
@@ -617,14 +636,18 @@ src/
       agent.ts
 ```
 
-### 9.2 UI behavior
+### 9.2 Chat-first UI behavior
 
-- Chat and Terminal tabs remain visible for a session, but disabled when the provider lacks the relevant capability.
-- Show a handoff confirmation if changing mode requires stopping/restarting a provider process.
-- Keep the native terminal as a true terminal canvas. Do not convert ANSI escape sequences into chat text.
-- Preserve current ChatMessages rendering until the new event model has parity.
-- Tool events should show provider-native tool name, state, duration, and bounded details.
+- Opening or creating a session always lands in Chat, not Terminal or a split-screen layout.
+- The chat timeline is the primary representation of the agent's work. Render provider events as typed UI components rather than dumping raw CLI output into message bubbles.
+- Keep a compact runtime status indicator visible while the provider process runs in the background.
+- Tool activity should expose provider-native tool name, state, duration, and bounded details. Expand raw diagnostic details only on demand.
+- Interactive questions and permission requests must appear inline and route the user's answer/decision to the same provider session.
 - File diffs should be explicit and reviewable; no hidden file writes.
+- Provide an **Open Terminal** action only when the provider's terminal capability is available and the current session can be safely handed off or attached.
+- Terminal opens in an optional drawer/panel/modal; it must not replace the chat as the persistent home of the session.
+- Closing the terminal view does not equal stopping the agent. Provide separate **Close Terminal** and **Stop Agent** actions.
+- Preserve current ChatMessages rendering until the new event model has parity.
 - Session state must remain accurate when the user changes routes or closes/reopens the AI window.
 - Support keyboard navigation and accessibility without intercepting provider terminal keystrokes.
 
@@ -747,23 +770,24 @@ Exit criteria:
 - Native sessions can be resumed when supported.
 - Existing imported chats remain visible.
 
-### Phase 6 — Embedded Native Terminal (P1)
+### Phase 6 — Optional Native Terminal (P1, secondary to Chat)
 
 Tasks:
-1. Add Rust PTY creation/read/write/resize/close commands and typed terminal events.
-2. Add process supervision for interactive CLI processes.
-3. Integrate the selected terminal emulator into React.
-4. Implement terminal resize, Unicode, ANSI, alternate screen, keyboard input, paste, and Ctrl+C.
-5. Add provider-specific terminal launch profiles and working-directory selection.
-6. Implement explicit Chat ↔ Terminal handoff for each provider.
-7. Add emergency stop and process-tree cleanup.
+1. Add Rust PTY creation/read/write/resize/close commands and typed terminal events behind a desktop-only service.
+2. Integrate the selected terminal emulator into an optional drawer/panel that is closed by default.
+3. Implement terminal resize, Unicode, ANSI, alternate screen, keyboard input, paste, and Ctrl+C.
+4. Add provider-specific terminal launch profiles and working-directory selection.
+5. Implement only the verified provider-specific attach/resume/handoff path; document providers that require a separate/forked terminal session.
+6. Ensure **Close Terminal** detaches/closes the terminal surface without implicitly stopping the background Chat runtime, unless a provider limitation makes that impossible and the user explicitly confirms.
+7. Add emergency stop and process-tree cleanup as a separate agent/session action.
 8. Ensure terminal output is not persisted as if it were structured chat text; optionally persist bounded terminal scrollback separately with user controls.
 
 Exit criteria:
-- Claude Code, Codex, and Antigravity native TUI launch in Kivo's terminal workspace on supported desktop targets.
-- Slash commands and interactive prompts behave like the provider's own terminal.
-- Handoff does not silently fork or lose session context.
-- Closing a terminal tab has predictable process behavior.
+- The optional terminal launches native TUIs for providers verified in Phase 0 on supported desktop targets.
+- Native slash commands and interactive prompts work in terminal mode.
+- Chat remains the default interface before and after terminal use wherever supported.
+- Handoff limitations are explicit and no duplicate concurrent writers are created.
+- Closing the terminal panel has predictable behavior and does not unexpectedly kill the agent.
 
 ### Phase 7 — Developer Workspace security and project integration (P1)
 
@@ -785,7 +809,7 @@ Exit criteria:
 ### Phase 8 — Unified UI, parity, and advanced capabilities (P1/P2)
 
 Tasks:
-1. Complete hybrid Chat/Terminal workspace UI.
+1. Complete the chat-first workspace UI and runtime status experience; keep terminal access optional.
 2. Add capability-aware slash command palette and provider-specific command help.
 3. Add subagent visibility, model/effort settings, context/usage, review/diff, and other features only where exposed by the provider.
 4. Add multi-session sidebar, search, archive, fork, and session recovery UX.
@@ -800,6 +824,17 @@ Exit criteria:
 - No regression in POS, sync, MCP, or scheduled AI tasks.
 
 ---
+
+
+### Delivery priority clarification — Chat-first
+
+The phases above are dependency-oriented, but implementation priority must follow this product order:
+
+1. **First usable release:** audit, characterization tests, provider adapters, setup/diagnostics, persistent Chat transports, session registry/recovery, inline approvals/questions, and chat event rendering.
+2. **Second release:** richer provider-native capability exposure in Chat (tool/subagent detail, steering, slash-command palette where supported, file-change/diff review, context/usage).
+3. **Optional terminal release:** PTY + terminal emulator + verified provider handoff/attach. This is deliberately not a blocker for the first Chat-first release unless a provider capability has no supported programmatic alternative and is essential to safe interaction.
+
+Do not build a permanent split view. Do not make terminal visibility a prerequisite for agent startup, follow-up messages, approval handling, or session recovery.
 
 ## 11. Test Strategy and Acceptance Criteria
 
@@ -952,6 +987,6 @@ Use the provider's current documentation and the installed CLI's own versioned h
 
 ## 16. Definition of Done
 
-The overhaul is complete when Kivo provides a reliable hybrid workspace where users can work in Chat or in each provider's native interactive terminal; all three providers have verified, version-aware adapters; provider-native session identity and context are preserved wherever officially supported; sessions recover cleanly; permissions are enforced in Rust; the Business Assistant remains isolated from arbitrary developer-machine access; and the existing Kivo POS/ERP, MCP, approvals, scheduled tasks, and mobile build continue to work.
+The overhaul is complete when Kivo provides a reliable **chat-first agent workspace** backed by persistent, provider-native sessions for Claude Code, Codex, and Antigravity; users can complete normal agent workflows entirely in Kivo Chat with live structured events, approvals, interactive questions, file changes, and session recovery; the native terminal is available only as an optional on-demand surface for provider-native TUI workflows; provider-native session identity and context are preserved wherever officially supported; permissions are enforced in Rust; the Business Assistant remains isolated from arbitrary developer-machine access; and the existing Kivo POS/ERP, MCP, approvals, scheduled tasks, and mobile build continue to work.
 
 **Immediate next action:** execute Phase 0 only. Produce `docs/agent-workspace-audit.md` with verified runtime findings, then revise this plan before touching production code.
