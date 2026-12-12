@@ -112,6 +112,61 @@ pub async fn list_printers() -> Result<Vec<serde_json::Value>, String> {
 
     #[cfg(target_os = "windows")]
     {
+        // USB receipt printers found directly on the bus come first: they work with no driver.
+        let mut all: Vec<serde_json::Value> = usbdirect::list()
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "Name": p.name,
+                    "DriverName": format!("{} (USB langsung, tanpa driver)", p.description),
+                    "PortName": "USB",
+                    "PrinterStatus": 0,
+                    "Default": false,
+                })
+            })
+            .collect();
+        return match spooler_printers() {
+            Ok(mut spooled) => {
+                all.append(&mut spooled);
+                Ok(all)
+            }
+            Err(e) if all.is_empty() => Err(e),
+            Err(_) => Ok(all),
+        };
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    {
+        use std::process::Command;
+        let output = Command::new("lpstat")
+            .args(["-p"])
+            .output()
+            .map_err(|e| format!("Failed to run lpstat: {}", e))?;
+
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let printers: Vec<serde_json::Value> = raw
+            .lines()
+            .filter(|l| l.starts_with("printer "))
+            .map(|l| {
+                let name = l.split_whitespace().nth(1).unwrap_or("Unknown").to_string();
+                let is_idle = l.contains("idle");
+                serde_json::json!({
+                    "Name": name,
+                    "DriverName": "Unknown",
+                    "PortName": "Unknown",
+                    "PrinterStatus": if is_idle { 0 } else { 1 },
+                    "Default": false
+                })
+            })
+            .collect();
+        Ok(printers)
+    }
+}
+
+/// Printers known to the Windows spooler (PowerShell as fallback).
+#[cfg(target_os = "windows")]
+fn spooler_printers() -> Result<Vec<serde_json::Value>, String> {
+    {
         // 1) Ask the Windows spooler directly. This is the same API printing uses, so if it can
         //    list a printer it can print to it, and it needs no PowerShell or PrintManagement
         //    module (missing on older Windows, blocked by some antivirus / policies).
@@ -143,33 +198,6 @@ pub async fn list_printers() -> Result<Vec<serde_json::Value>, String> {
             },
         }
     }
-
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
-    {
-        use std::process::Command;
-        let output = Command::new("lpstat")
-            .args(["-p"])
-            .output()
-            .map_err(|e| format!("Failed to run lpstat: {}", e))?;
-
-        let raw = String::from_utf8_lossy(&output.stdout);
-        let printers: Vec<serde_json::Value> = raw
-            .lines()
-            .filter(|l| l.starts_with("printer "))
-            .map(|l| {
-                let name = l.split_whitespace().nth(1).unwrap_or("Unknown").to_string();
-                let is_idle = l.contains("idle");
-                serde_json::json!({
-                    "Name": name,
-                    "DriverName": "Unknown",
-                    "PortName": "Unknown",
-                    "PrinterStatus": if is_idle { 0 } else { 1 },
-                    "Default": false
-                })
-            })
-            .collect();
-        Ok(printers)
-    }
 }
 
 /// Maps the Windows spooler status bit mask (PRINTER_STATUS_*) onto the small codes the UI
@@ -190,6 +218,279 @@ fn ui_printer_status(status: u32) -> u32 {
         1
     } else {
         0
+    }
+}
+
+/// Talks to USB receipt printers directly through Windows' built-in `usbprint` class driver, so no
+/// vendor driver and no Windows printer queue are needed. Windows binds `usbprint` to any USB
+/// printer on its own; we just open the device interface and write ESC/POS bytes to it.
+#[cfg(target_os = "windows")]
+mod usbdirect {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Guid {
+        d1: u32,
+        d2: u16,
+        d3: u16,
+        d4: [u8; 8],
+    }
+
+    /// GUID_DEVINTERFACE_USBPRINT
+    const GUID_USBPRINT: Guid = Guid {
+        d1: 0x28D7_8FAD,
+        d2: 0x5A12,
+        d3: 0x11D1,
+        d4: [0xAE, 0x5B, 0x00, 0x00, 0xF8, 0x03, 0xA8, 0xC2],
+    };
+
+    #[repr(C)]
+    struct SpDeviceInterfaceData {
+        cb_size: u32,
+        interface_class_guid: Guid,
+        flags: u32,
+        reserved: usize,
+    }
+
+    #[repr(C)]
+    struct SpDevinfoData {
+        cb_size: u32,
+        class_guid: Guid,
+        dev_inst: u32,
+        reserved: usize,
+    }
+
+    const DIGCF_PRESENT: u32 = 0x02;
+    const DIGCF_DEVICEINTERFACE: u32 = 0x10;
+    const SPDRP_DEVICEDESC: u32 = 0x00;
+    const SPDRP_FRIENDLYNAME: u32 = 0x0C;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ_WRITE: u32 = 0x3;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    const INVALID_HANDLE: isize = -1;
+
+    #[link(name = "setupapi")]
+    extern "system" {
+        fn SetupDiGetClassDevsW(class_guid: *const Guid, enumerator: *const u16, hwnd: isize, flags: u32) -> isize;
+        fn SetupDiEnumDeviceInterfaces(
+            set: isize,
+            info: *const SpDevinfoData,
+            guid: *const Guid,
+            index: u32,
+            out: *mut SpDeviceInterfaceData,
+        ) -> i32;
+        fn SetupDiGetDeviceInterfaceDetailW(
+            set: isize,
+            iface: *const SpDeviceInterfaceData,
+            detail: *mut u8,
+            size: u32,
+            required: *mut u32,
+            info: *mut SpDevinfoData,
+        ) -> i32;
+        fn SetupDiGetDeviceRegistryPropertyW(
+            set: isize,
+            info: *const SpDevinfoData,
+            property: u32,
+            reg_type: *mut u32,
+            buf: *mut u8,
+            size: u32,
+            required: *mut u32,
+        ) -> i32;
+        fn SetupDiDestroyDeviceInfoList(set: isize) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const c_void,
+            disposition: u32,
+            flags: u32,
+            template: isize,
+        ) -> isize;
+        fn WriteFile(h: isize, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct UsbPrinter {
+        /// What the UI shows and what gets saved as `printer_name`.
+        pub name: String,
+        pub description: String,
+        pub path: String,
+    }
+
+    pub const NAME_PREFIX: &str = "USB:";
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn utf16_buf_to_string(buf: &[u8]) -> String {
+        let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end]).trim().to_string()
+    }
+
+    /// "VID_20D1&PID_7008" out of a device path, so two identical-looking printers stay apart.
+    fn vid_pid(path: &str) -> String {
+        let lower = path.to_lowercase();
+        match lower.find("vid_") {
+            Some(i) => lower[i..].chars().take_while(|c| *c != '#').collect::<String>().to_uppercase(),
+            None => String::new(),
+        }
+    }
+
+    unsafe fn registry_text(set: isize, info: &SpDevinfoData, property: u32) -> String {
+        let mut buf = vec![0u8; 512];
+        let mut required = 0u32;
+        let mut reg_type = 0u32;
+        if SetupDiGetDeviceRegistryPropertyW(set, info, property, &mut reg_type, buf.as_mut_ptr(), buf.len() as u32, &mut required) == 0 {
+            return String::new();
+        }
+        utf16_buf_to_string(&buf)
+    }
+
+    /// Every USB printer currently plugged in, whether or not Windows has a print queue for it.
+    pub fn list() -> Vec<UsbPrinter> {
+        let mut found = Vec::new();
+        unsafe {
+            let set = SetupDiGetClassDevsW(&GUID_USBPRINT, ptr::null(), 0, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if set == INVALID_HANDLE {
+                return found;
+            }
+            let mut index = 0u32;
+            loop {
+                let mut iface = SpDeviceInterfaceData {
+                    cb_size: std::mem::size_of::<SpDeviceInterfaceData>() as u32,
+                    interface_class_guid: GUID_USBPRINT,
+                    flags: 0,
+                    reserved: 0,
+                };
+                if SetupDiEnumDeviceInterfaces(set, ptr::null(), &GUID_USBPRINT, index, &mut iface) == 0 {
+                    break; // ERROR_NO_MORE_ITEMS: that was the last one
+                }
+                index += 1;
+
+                let mut required = 0u32;
+                SetupDiGetDeviceInterfaceDetailW(set, &iface, ptr::null_mut(), 0, &mut required, ptr::null_mut());
+                if required == 0 {
+                    continue;
+                }
+                // u64 backing store: the struct wants 4-byte alignment and this guarantees it.
+                let mut detail = vec![0u64; (required as usize + 7) / 8];
+                let detail_ptr = detail.as_mut_ptr() as *mut u8;
+                // SP_DEVICE_INTERFACE_DETAIL_DATA_W.cbSize is 8 on 64-bit and 6 on 32-bit.
+                *(detail_ptr as *mut u32) = if cfg!(target_pointer_width = "64") { 8 } else { 6 };
+
+                let mut info = SpDevinfoData {
+                    cb_size: std::mem::size_of::<SpDevinfoData>() as u32,
+                    class_guid: GUID_USBPRINT,
+                    dev_inst: 0,
+                    reserved: 0,
+                };
+                if SetupDiGetDeviceInterfaceDetailW(set, &iface, detail_ptr, required, &mut required, &mut info) == 0 {
+                    continue;
+                }
+
+                let path_bytes = std::slice::from_raw_parts(detail_ptr.add(4), (required as usize).saturating_sub(4));
+                let path = utf16_buf_to_string(path_bytes);
+                if path.is_empty() {
+                    continue;
+                }
+
+                let mut description = registry_text(set, &info, SPDRP_FRIENDLYNAME);
+                if description.is_empty() {
+                    description = registry_text(set, &info, SPDRP_DEVICEDESC);
+                }
+                if description.is_empty() {
+                    description = "Printer USB".to_string();
+                }
+                let id = vid_pid(&path);
+                let name = if id.is_empty() {
+                    format!("{} {}", NAME_PREFIX, description)
+                } else {
+                    format!("{} {} [{}]", NAME_PREFIX, description, id)
+                };
+                found.push(UsbPrinter { name, description, path });
+            }
+            SetupDiDestroyDeviceInfoList(set);
+        }
+        found
+    }
+
+    /// Resolves a saved printer name to a plugged-in device. Falls back to the VID/PID in the name,
+    /// then to the only device when there is exactly one (the description can change between runs).
+    pub fn find(saved_name: &str) -> Option<UsbPrinter> {
+        let all = list();
+        if let Some(p) = all.iter().find(|p| p.name == saved_name) {
+            return Some(p.clone());
+        }
+        let saved_id = saved_name
+            .rsplit('[')
+            .next()
+            .map(|s| s.trim_end_matches(']').to_string())
+            .filter(|s| s.starts_with("VID_"));
+        if let Some(id) = saved_id {
+            if let Some(p) = all.iter().find(|p| vid_pid(&p.path) == id) {
+                return Some(p.clone());
+            }
+        }
+        if all.len() == 1 {
+            return all.into_iter().next();
+        }
+        None
+    }
+
+    pub fn write(path: &str, bytes: &[u8]) -> Result<(), String> {
+        let w_path = wide(path);
+        unsafe {
+            let h = CreateFileW(
+                w_path.as_ptr(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ_WRITE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                0,
+            );
+            if h == INVALID_HANDLE {
+                let e = std::io::Error::last_os_error();
+                return Err(format!(
+                    "Gagal membuka printer USB (Windows error {}: {}). Pastikan printer menyala dan tidak dipakai aplikasi lain.",
+                    e.raw_os_error().unwrap_or(0),
+                    e
+                ));
+            }
+            let mut offset = 0usize;
+            let mut failure: Option<String> = None;
+            while offset < bytes.len() {
+                let chunk = &bytes[offset..bytes.len().min(offset + 16 * 1024)];
+                let mut written = 0u32;
+                if WriteFile(h, chunk.as_ptr(), chunk.len() as u32, &mut written, ptr::null_mut()) == 0 || written == 0 {
+                    let e = std::io::Error::last_os_error();
+                    failure = Some(format!(
+                        "Gagal mengirim data ke printer USB setelah {} dari {} byte (Windows error {}: {})",
+                        offset,
+                        bytes.len(),
+                        e.raw_os_error().unwrap_or(0),
+                        e
+                    ));
+                    break;
+                }
+                offset += written as usize;
+            }
+            CloseHandle(h);
+            match failure {
+                Some(msg) => Err(msg),
+                None => Ok(()),
+            }
+        }
     }
 }
 
@@ -363,6 +664,24 @@ mod winspool {
     pub unsafe fn send_bytes_to_printer(printer_name: &str, bytes: &[u8], doc_title: &str) -> Result<(), String> {
         let _guard = SPOOLER_LOCK.lock().map_err(|e| e.to_string())?;
 
+        // A USB printer picked in settings ("USB: ...") is written to directly: no driver, no queue.
+        if printer_name.trim().starts_with(super::usbdirect::NAME_PREFIX) {
+            return match super::usbdirect::find(printer_name.trim()) {
+                Some(p) => super::usbdirect::write(&p.path, bytes),
+                None => Err(format!(
+                    "Printer USB '{}' tidak ditemukan. Periksa kabel USB dan pastikan printer menyala.",
+                    printer_name.trim()
+                )),
+            };
+        }
+        // Nothing chosen yet: a plugged-in USB receipt printer beats the system default, which is
+        // usually "Microsoft Print to PDF".
+        if printer_name.trim().is_empty() {
+            if let Some(p) = super::usbdirect::list().into_iter().next() {
+                return super::usbdirect::write(&p.path, bytes);
+            }
+        }
+
         let resolved_name = if printer_name.trim().is_empty() {
             get_default_printer().ok_or_else(|| "Tidak ada printer default yang terpasang di sistem".to_string())?
         } else {
@@ -375,10 +694,16 @@ mod winspool {
 
         let mut h_printer: usize = 0;
         if OpenPrinterW(w_printer_name.as_ptr(), &mut h_printer, ptr::null()) == 0 {
+            let why = os_error();
+            // The saved queue is gone (driver removed, printer renamed): use a plugged-in USB
+            // printer instead of failing.
+            if let Some(p) = super::usbdirect::list().into_iter().next() {
+                return super::usbdirect::write(&p.path, bytes);
+            }
             return Err(format!(
                 "Gagal membuka printer '{}' ({}). Periksa nama printer, kabel, dan apakah printer menyala.",
                 resolved_name,
-                os_error()
+                why
             ));
         }
 

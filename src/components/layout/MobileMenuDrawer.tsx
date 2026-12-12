@@ -174,7 +174,7 @@ export default function MobileMenuDrawer({
             <Server size={19} strokeWidth={1.8} className="text-primary shrink-0" />
             <div className="flex-1 min-w-0">
               <p className="text-[11px] font-semibold text-dim leading-tight">Komputer kasir</p>
-              <p className="text-sm font-mono font-semibold text-heading truncate">{getHostUrl().replace(/^http:\/\//, '')}</p>
+              <p className="text-sm font-mono font-semibold text-heading truncate">{getHostUrl().replace(/^https?:\/\//, '')}</p>
             </div>
             {onChangeHost && isMobileTauri() && (
               <button type="button" onClick={run(onChangeHost)} className="h-9 px-3 rounded-lg text-xs font-bold text-primary cursor-pointer active:bg-primary-soft">

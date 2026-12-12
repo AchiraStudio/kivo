@@ -5,9 +5,9 @@ import {
   X as XIcon, Crown, LayoutGrid, List, ArrowRight, RotateCcw,
   Activity, Pill, Package, Baby, ScanBarcode
 } from 'lucide-react';
-import { usePosStore, PosLine, PosHold } from './POSStore';
+import { usePosStore, usePosDraft, PosLine, PosHold } from './POSStore';
 import { 
-  getItemsFiltered, Item, Customer, getSettings, kickCashDrawer, 
+  getItemsFiltered, Item, getSettings, kickCashDrawer, 
   resolveTierPrice, getCategories, Category 
 } from '../../lib/api';
 import { reportDrawerFailure } from '../../lib/hardwareErrors';
@@ -76,7 +76,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [search, setSearch] = useState('');
-  const [priceType, setPriceType] = useState<'retail' | 'wholesale'>('retail');
+  const [priceType, setPriceType] = usePosDraft('priceType');
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [barcodeSound, setBarcodeSound] = useState(true);
@@ -84,12 +84,12 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
   const [unknownScan, setUnknownScan] = useState<string | null>(null);
 
   // Cart & Pricing states
-  const [cart, setCart] = useState<PosLine[]>([]);
-  const [cartDiscount, setCartDiscount] = useState(0);
-  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [cart, setCart] = usePosDraft('cart');
+  const [cartDiscount, setCartDiscount] = usePosDraft('cartDiscount');
+  const [selectedCustomer, setSelectedCustomer] = usePosDraft('selectedCustomer');
 
   // Grand Total Override states
-  const [customGrandTotal, setCustomGrandTotal] = useState<number | null>(null);
+  const [customGrandTotal, setCustomGrandTotal] = usePosDraft('customGrandTotal');
   const [isEditingTotal, setIsEditingTotal] = useState(false);
   const [customTotalInput, setCustomTotalInput] = useState('');
 
@@ -438,7 +438,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
           if (showPayment) setShowPayment(false);
           if (showCustomerPicker) setShowCustomerPicker(false);
           if (showHistory) setShowHistory(false);
-          if (receiptSaleId) setReceiptSaleId(null);
+          if (receiptSaleId) { setReceiptSaleId(null); focusSearch(); }
           break;
         // Up/Down belong to the search results unless focus is already in the
         // cart list, or Alt is held to jump into it from anywhere.
@@ -622,7 +622,17 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     if (activeItemIdx >= 0) itemRefs.current[activeItemIdx]?.scrollIntoView({ block: 'nearest' });
   }, [activeItemIdx]);
 
+  // Put the cursor back in the search/scan box. Deferred a tick so it runs after the
+  // payment/receipt modal has unmounted and can't be stolen by the modal's own focus handling.
+  const focusSearch = useCallback(() => {
+    if (isMobilePlatform()) return; // don't pop the on-screen keyboard on phones/tablets
+    setTimeout(() => searchInputRef.current?.focus(), 60);
+  }, []);
+
   const addToCart = (item: Item) => {
+    // Every way of picking a product (card/row click, Enter, scan) ends here, so the cashier
+    // can type or scan the next medicine straight away without clicking back into the search box.
+    focusSearch();
     setCart(prev => {
       const exists = prev.find(l => l.item_id === item.id && !l.is_bogo_free);
       const newQty = exists ? exists.qty + 1 : 1;
@@ -724,8 +734,9 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     setSelectedCartIdx(-1);
     
     if (print) {
-      setReceiptSaleId(saleId);
+      setReceiptSaleId(saleId); // focus returns to the search box when the receipt closes
     } else {
+      focusSearch();
       getSettings().then(settings => {
         // Same switch the receipt path honors: "Buka laci otomatis" in Hardware settings.
         if (settings.find(s => s.key === 'drawer_auto_open')?.value === 'false') return;
@@ -1328,7 +1339,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                             Gratis
                           </span>
                         )}
-                        <h4 className="font-semibold text-xs text-heading line-clamp-1 leading-snug">
+                        <h4 className="font-semibold text-sm text-heading line-clamp-2 leading-snug" title={l.item_name}>
                           {l.item_name}
                         </h4>
                       </div>
@@ -1372,10 +1383,10 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                           className={`inline-flex items-center gap-1 mt-1 group/price ${!l.is_bogo_free ? 'cursor-pointer' : ''}`}
                           title="Klik untuk ubah harga satuan (Alt+H)"
                         >
-                          <span className="text-xs font-medium text-dim tnum group-hover/price:text-heading group-hover/price:underline">
+                          <span className="text-[13px] font-medium text-body tnum group-hover/price:text-heading group-hover/price:underline">
                             Rp {l.price.toLocaleString('id-ID')}
                           </span>
-                          <span className="text-[11px] text-dim">/ {l.unit_name}</span>
+                          <span className="text-xs text-dim">/ {l.unit_name}</span>
                           {!l.is_bogo_free && (
                             <Edit3 size={11} className="text-dim opacity-60 group-hover/price:opacity-100 group-hover/price:text-heading" />
                           )}
@@ -1384,7 +1395,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
 
                       {l.discount_amount > 0 && (
                         <div className="mt-1">
-                          <span className="text-[11px] font-semibold bg-success-soft text-success px-1.5 py-0.5 rounded-md tnum">
+                          <span className="text-xs font-semibold bg-success-soft text-success px-1.5 py-0.5 rounded-md tnum">
                             Diskon -Rp {l.discount_amount.toLocaleString('id-ID')}
                           </span>
                         </div>
@@ -1455,7 +1466,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                             <Edit3 size={10} className="opacity-60 group-hover/subtotal:opacity-100" />
                           )}
                         </span>
-                        <span className="font-bold text-sm text-heading tnum group-hover/subtotal:underline">
+                        <span className="font-bold text-base text-heading tnum group-hover/subtotal:underline">
                           Rp {((l.qty * l.price) - l.discount_amount).toLocaleString('id-ID')}
                         </span>
                       </div>
@@ -1471,7 +1482,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                         >
                           <Minus size={13} />
                         </button>
-                        <span className="w-10 lg:w-8 text-center text-sm lg:text-xs font-bold text-heading tnum">
+                        <span className="w-10 lg:w-9 text-center text-base lg:text-sm font-bold text-heading tnum">
                           {l.qty}
                         </span>
                         <button
@@ -1659,7 +1670,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
           saleId={receiptSaleId}
           onClose={() => {
             setReceiptSaleId(null);
-            searchInputRef.current?.focus();
+            focusSearch();
           }}
         />
       )}

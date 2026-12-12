@@ -25,6 +25,7 @@ import {
 import { useAuthStore } from '../../store/AuthStore';
 import ConfirmModal from '../ui/ConfirmModal';
 import { usePermissions } from '../../lib/permissions';
+import { openPageWindow } from '../../lib/windowManager';
 
 interface SidebarProps {
   activeMenu: string;
@@ -217,6 +218,12 @@ function SidebarNav({
             key={item.id}
             type="button"
             onClick={() => onSelect(item.id)}
+            onContextMenu={(e) => {
+              // Right-click opens the page in its own window instead of the global menu.
+              e.preventDefault();
+              e.stopPropagation();
+              openPageWindow(item.id, item.label).catch((err) => console.error('Gagal membuka jendela:', err));
+            }}
             title={isCollapsed ? item.label : undefined}
             aria-current={isActive ? 'page' : undefined}
             className={`relative flex items-center ${

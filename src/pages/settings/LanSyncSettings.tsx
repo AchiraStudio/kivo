@@ -21,6 +21,7 @@ import { listen } from '../../lib/events';
 import Modal from '../../components/ui/Modal';
 import ConfirmModal from '../../components/ui/ConfirmModal';
 import Button from '../../components/ui/Button';
+import OnlineAccess from './OnlineAccess';
 
 export default function LanSyncSettings() {
   const [status, setStatus] = useState<LanStatus | null>(null);
@@ -378,6 +379,8 @@ export default function LanSyncSettings() {
           </button>
         </div>
       )}
+
+      <OnlineAccess status={status} onChanged={loadData} />
 
       {/* Network Overview & Active Status Card */}
       <div className="bg-card rounded-xl border border-line p-5 space-y-4">

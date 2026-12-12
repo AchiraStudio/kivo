@@ -1,13 +1,12 @@
 import { useEffect } from 'react';
 import { listen } from '../lib/events';
-import { isTauri, isRemoteClient, getHostUrl } from '../lib/runtime';
+import { isTauri, isRemoteClient, getHostUrl, hostHeaders } from '../lib/runtime';
 
 const IGNORED_SYNC_TABLES = new Set([
   'calculate_discounts',
   'init',
   'login',
   'logout',
-  'send_ai_chat_request',
   'kick_cash_drawer',
   'print_escpos',
   'print_raw_escpos',
@@ -58,7 +57,7 @@ export function useRealtimeSync() {
 
           const res = await fetch(pollUrl, {
             signal: abortController.signal,
-            headers: { Accept: 'application/json' },
+            headers: { Accept: 'application/json', ...hostHeaders() },
           });
 
           if (!res.ok) {
@@ -102,7 +101,7 @@ export function useRealtimeSync() {
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         const hostUrl = getHostUrl();
-        fetch(`${hostUrl}/api/lan/version`)
+        fetch(`${hostUrl}/api/lan/version`, { headers: hostHeaders() })
           .then(r => r.json())
           .then(data => {
             if (data && typeof data.version === 'number' && data.version > currentVersion) {

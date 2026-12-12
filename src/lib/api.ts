@@ -1,5 +1,5 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { isTauri, isRemoteClient, getHostUrl } from './runtime';
+import { isTauri, isRemoteClient, getHostUrl, hostHeaders, setHostKey } from './runtime';
 
 // --- LAN Client-Server (Model B) State & Gateway ---
 let cachedParentUrl: string | null = null;
@@ -73,7 +73,7 @@ const DESKTOP_ONLY_COMMANDS = new Set([
 // Reads where an empty fallback would be misleading (an outage must not look like "no records").
 const STRICT_READ_COMMANDS = new Set(['get_health_records', 'get_medicine_presets']);
 
-const SLOW_RPC_COMMANDS = new Set(['send_ai_chat_request', 'bulk_add_stock', 'apply_hpp_retroactive', 'get_stock_valuation', 'get_general_ledger']);
+const SLOW_RPC_COMMANDS = new Set(['bulk_add_stock', 'apply_hpp_retroactive', 'get_stock_valuation', 'get_general_ledger']);
 
 // Commands that MUST run locally on Desktop (when running in Tauri Desktop with local DB)
 const LOCAL_ONLY_COMMANDS = new Set([
@@ -161,7 +161,7 @@ export const invoke = async <T>(cmd: string, args?: Record<string, any>): Promis
     try {
       const response = await fetch(`${parentUrl}/api/lan/rpc`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...hostHeaders() },
         body: JSON.stringify({ command: cmd, params: args || {} }),
         signal: AbortSignal.timeout(SLOW_RPC_COMMANDS.has(cmd) ? 60000 : 8000), // Prevent indefinite browser freeze
       });
@@ -828,6 +828,8 @@ export interface LanStatus {
   paired_parent_ip?: string;
   paired_parent_port?: number;
   paired_parent_name?: string;
+  /** Secret of an online link, empty for a Wi-Fi pairing. */
+  paired_parent_key?: string;
   last_sync_time?: string;
   last_sync_status?: string;
   last_sync_error?: string;
@@ -876,9 +878,13 @@ export const getLanStatus = async (): Promise<LanStatus> => {
   const status = await invoke<LanStatus>('get_lan_status');
   if (status.role === 'child' && status.paired_parent_ip) {
     const port = status.paired_parent_port || 3699;
-    setLanParentHost(`http://${status.paired_parent_ip}:${port}`);
+    // An online link is stored as a full address; a Wi-Fi pairing as an IP plus port.
+    const online = /^https?:\/\//.test(status.paired_parent_ip);
+    setLanParentHost(online ? status.paired_parent_ip.replace(/\/+$/, '') : `http://${status.paired_parent_ip}:${port}`);
+    setHostKey(status.paired_parent_key || null);
   } else if (status.role === 'parent' || !status.paired_parent_ip) {
     setLanParentHost(null);
+    setHostKey(null);
   }
   return status;
 };

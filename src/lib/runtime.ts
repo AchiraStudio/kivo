@@ -67,7 +67,22 @@ export const clearSkipAutoJoin = () => {
 export interface ParsedHostLink {
   hostUrl: string;
   session: string | null;
+  /** Secret from an online link (?key=...). Plain Wi-Fi addresses have none. */
+  key: string | null;
 }
+
+const HOST_KEY = 'kivo_host_key';
+
+/** Sent with every request to the main PC. Empty on the same Wi-Fi, set when connected by an online link. */
+export const hostHeaders = (): Record<string, string> => {
+  const key = localStorage.getItem(HOST_KEY);
+  return key ? { 'X-Kivo-Key': key } : {};
+};
+
+export const setHostKey = (key: string | null) => {
+  if (key) localStorage.setItem(HOST_KEY, key);
+  else localStorage.removeItem(HOST_KEY);
+};
 
 /**
  * Accepts what people actually type or scan: "192.168.1.8", "192.168.1.8:3699",
@@ -80,10 +95,11 @@ export const parseHostLink = (raw: string): ParsedHostLink | null => {
   try {
     const url = new URL(text);
     if (!url.hostname) return null;
-    const port = url.port || '3699';
+    const online = url.protocol === 'https:';
     return {
-      hostUrl: `http://${url.hostname}:${port}`,
+      hostUrl: online ? url.origin : `http://${url.hostname}:${url.port || '3699'}`,
       session: url.searchParams.get('session'),
+      key: url.searchParams.get('key'),
     };
   } catch {
     return null;
@@ -109,7 +125,8 @@ export const getHostUrl = (): string => {
   return 'http://localhost:3699';
 };
 
-export const setHostUrl = (url: string | null) => {
+export const setHostUrl = (url: string | null, key: string | null = null) => {
+  setHostKey(url ? key : null);
   if (url && url.trim() !== '') {
     const clean = url.trim().replace(/\/+$/, '');
     localStorage.setItem('kivo_host_url', clean);

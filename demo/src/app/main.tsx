@@ -25,7 +25,6 @@ const host = installMockHost();
 
 try {
   localStorage.setItem('kivo-theme', theme);
-  localStorage.setItem('kivo_openai_api_key', 'demo'); // Kivo AI is scripted in the demo
   localStorage.setItem('kivo_host_url', 'http://192.168.1.8:3699'); // shown in the UI; the mock host answers by path
   localStorage.removeItem('kivo-auth'); // always start from the "joined the host" path
   localStorage.removeItem('kivo_skip_auto_join');

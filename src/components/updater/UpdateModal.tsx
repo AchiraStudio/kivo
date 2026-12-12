@@ -96,7 +96,7 @@ export default function UpdateModal({ isOpen, onClose, updateInfo }: UpdateModal
         ) : (
           <span className="inline-flex items-center gap-2 text-xs text-success font-semibold">
             <CheckCircle2 size={14} />
-            Installer berjalan
+            Memasang & memulai ulang...
           </span>
         )
       }
@@ -138,7 +138,7 @@ export default function UpdateModal({ isOpen, onClose, updateInfo }: UpdateModal
           <div className="space-y-1.5 pt-2 border-t border-line">
             <div className="flex justify-between items-center text-xs">
               <span className="font-medium text-heading">
-                {isLaunched ? 'Siap dipasang' : 'Mengunduh installer'}
+                {isLaunched ? 'Memasang, Kivo akan terbuka lagi otomatis' : 'Mengunduh pembaruan'}
               </span>
               <span className="font-mono text-dim font-semibold tnum">
                 {progress ? `${Math.round(progress.percentage)}%` : '0%'}

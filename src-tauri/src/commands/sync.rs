@@ -2324,9 +2324,9 @@ pub async fn apply_cloud_sync(pool: &SqlitePool, table_name: &str, payload: &ser
             let deleted_at = payload.get("deleted_at").and_then(|v| v.as_str());
             let updated_at = payload.get("updated_at").and_then(|v| v.as_str());
             let _ = sqlx::query(
-                "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price, deleted_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET item_id=excluded.item_id, unit_id=excluded.unit_id, tier_level=excluded.tier_level, max_qty=excluded.max_qty, price=excluded.price, deleted_at=excluded.deleted_at, updated_at=excluded.updated_at"
+                "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price, deleted_at, updated_at, updated_by)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'system_sync')
+                 ON CONFLICT(id) DO UPDATE SET item_id=excluded.item_id, unit_id=excluded.unit_id, tier_level=excluded.tier_level, max_qty=excluded.max_qty, price=excluded.price, deleted_at=excluded.deleted_at, updated_at=excluded.updated_at, updated_by='system_sync'"
             )
             .bind(id)
             .bind(item_id)

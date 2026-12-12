@@ -88,6 +88,24 @@ pub async fn get_next_transaction_no(
     }
 }
 
+/// Returns `requested` if it is a real branch, otherwise the database's first branch (the one
+/// `create_sale` falls back to), otherwise `requested` unchanged.
+pub(crate) async fn resolve_existing_branch(pool: &sqlx::SqlitePool, requested: String) -> String {
+    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM branches WHERE id = ?")
+        .bind(&requested)
+        .fetch_optional(pool)
+        .await
+        .unwrap_or(None);
+    if exists.is_some() {
+        return requested;
+    }
+    sqlx::query_scalar("SELECT id FROM branches LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .unwrap_or(None)
+        .unwrap_or(requested)
+}
+
 #[tauri::command]
 pub async fn create_sale(
     input: CreateSaleInput,
@@ -487,13 +505,17 @@ pub async fn create_sale(
 
 #[tauri::command]
 pub async fn get_sales(branch_id: String, customer_id: Option<String>, state: State<'_, AppState>) -> Result<Vec<Sale>, String> {
+    // create_sale stores a sale under the database's first branch when the requested branch does
+    // not exist (e.g. a database imported from another PC with a different branch id). The UI
+    // always asks for 'branch_001', so apply the same fallback here or those sales never show up.
+    let branch_id = resolve_existing_branch(&state.db_pool, branch_id).await;
     let base_query = r#"
         SELECT sales.*, 
                COALESCE((SELECT SUM(qty * hpp_value) FROM sale_lines WHERE sale_id = sales.id), 0.0) as total_cogs
         FROM sales
     "#;
     if let Some(cid) = customer_id {
-        let query = format!("{} WHERE branch_id = ? AND customer_id = ? ORDER BY created_at DESC", base_query);
+        let query = format!("{} WHERE branch_id = ? AND customer_id = ? ORDER BY COALESCE(datetime(created_at), created_at) DESC, rowid DESC", base_query);
         sqlx::query_as::<_, Sale>(&query)
             .bind(&branch_id)
             .bind(&cid)
@@ -501,7 +523,7 @@ pub async fn get_sales(branch_id: String, customer_id: Option<String>, state: St
             .await
             .map_err(|e| e.to_string())
     } else {
-        let query = format!("{} WHERE branch_id = ? ORDER BY created_at DESC", base_query);
+        let query = format!("{} WHERE branch_id = ? ORDER BY COALESCE(datetime(created_at), created_at) DESC, rowid DESC", base_query);
         sqlx::query_as::<_, Sale>(&query)
             .bind(&branch_id)
             .fetch_all(&state.db_pool)

@@ -29,11 +29,14 @@ pub async fn get_items_filtered(
         per_page,
         sort_by,
         sort_order,
+        true,
     )
     .await
 }
 
-/// Pool-based core of `get_items_filtered` (also used by the MCP server and the tests).
+/// Pool-based item listing shared by the Tauri command and the MCP server.
+/// `include_image = false` skips the (potentially large) `image_blob` column so
+/// list views stay small.
 pub async fn get_items_page(
     pool: &sqlx::SqlitePool,
     search: Option<String>,
@@ -44,33 +47,56 @@ pub async fn get_items_page(
     per_page: i64,
     sort_by: Option<String>,
     sort_order: Option<String>,
+    include_image: bool,
 ) -> Result<PaginatedItems, String> {
     let page = page.max(1);
     let per_page = per_page.max(1);
     let offset = (page - 1) * per_page;
 
-    // Filters are applied to the bare `items` table first and the page is cut (ORDER BY + LIMIT)
-    // inside a subquery. The expensive per-row subqueries (price, HPP, stock) in the outer SELECT
-    // then run only for the rows of the requested page instead of for every matching item.
-    let mut where_str = String::from(" WHERE 1=1");
+    // Base queries
+    let mut query_str = String::from(
+        r#"
+        SELECT items.id, items.sku, items.barcode, items.name, items.generic_name,
+               items.category_id, items.brand_id, items.hpp_method, __IMAGE__,
+               items.min_stock, items.has_expiry, items.requires_prescription, items.notes,
+               items.is_active, items.created_at, items.updated_at, items.cost_price,
+               items.rack_location, items.item_type, items.wholesale_price,
+               (SELECT price FROM item_prices WHERE item_id = items.id AND customer_tier = 'regular' LIMIT 1) as price,
+               (SELECT id FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_id,
+               (SELECT unit_name FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_name,
+               (SELECT name FROM categories WHERE id = items.category_id) as category_name,
+               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), NULLIF(items.cost_price, 0.0), 0.0) as avg_hpp,
+               COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
+        FROM items WHERE 1=1
+    "#,
+    );
+    query_str = query_str.replace(
+        "__IMAGE__",
+        if include_image { "items.image_blob" } else { "NULL AS image_blob" },
+    );
+    let mut count_str = String::from("SELECT COUNT(*) FROM items WHERE 1=1");
 
     if active_only {
-        where_str.push_str(" AND is_active = 1");
+        query_str.push_str(" AND is_active = 1");
+        count_str.push_str(" AND is_active = 1");
     }
 
-    if category_id.is_some() {
-        where_str.push_str(" AND category_id = ?");
+    if let Some(_) = category_id {
+        query_str.push_str(" AND category_id = ?");
+        count_str.push_str(" AND category_id = ?");
     }
 
-    if brand_id.is_some() {
-        where_str.push_str(" AND brand_id = ?");
+    if let Some(_) = brand_id {
+        query_str.push_str(" AND brand_id = ?");
+        count_str.push_str(" AND brand_id = ?");
     }
 
     if let Some(ref s) = search {
         if !s.trim().is_empty() {
-            where_str.push_str(
-                " AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR generic_name LIKE ?)",
-            );
+            let search_clause =
+                " AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR generic_name LIKE ?)";
+            query_str.push_str(search_clause);
+            count_str.push_str(search_clause);
         }
     }
 
@@ -79,50 +105,20 @@ pub async fn get_items_page(
         _ => "ASC",
     };
 
-    // (inner order: runs on raw `items` rows, outer order: re-sorts the page using SELECT aliases)
-    let price_sub =
-        "(SELECT price FROM item_prices WHERE item_id = items.id AND customer_tier = 'regular' LIMIT 1)";
-    let category_sub = "(SELECT name FROM categories WHERE id = items.category_id)";
-    let (inner_order, outer_order) = match sort_by.as_deref().map(|s| s.to_lowercase()).as_deref() {
-        Some("category") | Some("category_name") => (
-            format!("ORDER BY {} {}, name ASC", category_sub, order_dir),
-            format!("ORDER BY category_name {}, name ASC", order_dir),
+    let order_clause = match sort_by.as_deref().map(|s| s.to_lowercase()).as_deref() {
+        Some("category") | Some("category_name") => format!(
+            "ORDER BY (SELECT name FROM categories WHERE id = items.category_id) {}, name ASC",
+            order_dir
         ),
-        Some("sku") => (
-            format!("ORDER BY sku {}, name ASC", order_dir),
-            format!("ORDER BY sku {}, name ASC", order_dir),
-        ),
-        Some("price") => (
-            format!("ORDER BY {} {}, name ASC", price_sub, order_dir),
-            format!("ORDER BY price {}, name ASC", order_dir),
-        ),
-        _ => (
-            format!("ORDER BY name {}", order_dir),
-            format!("ORDER BY name {}", order_dir),
-        ),
+        Some("sku") => format!("ORDER BY sku {}, name ASC", order_dir),
+        Some("price") => format!("ORDER BY price {}, name ASC", order_dir),
+        _ => format!("ORDER BY name {}", order_dir),
     };
 
-    let query_str = format!(
-        r#"
-        SELECT items.*,
-               {price_sub} as price,
-               (SELECT id FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_id,
-               (SELECT unit_name FROM item_units WHERE item_id = items.id AND is_base = 1 LIMIT 1) as base_unit_name,
-               {category_sub} as category_name,
-               COALESCE((SELECT sl.hpp_value FROM stock_ledger sl WHERE sl.item_id = items.id AND sl.hpp_value IS NOT NULL AND sl.hpp_value > 0 ORDER BY sl.created_at DESC LIMIT 1), NULLIF(items.cost_price, 0.0), 0.0) as avg_hpp,
-               COALESCE((SELECT SUM(CASE sl.direction WHEN 'in' THEN sl.qty_change WHEN 'out' THEN -sl.qty_change ELSE 0.0 END) FROM stock_ledger sl WHERE sl.item_id = items.id), 0.0) as current_stock
-        FROM (SELECT * FROM items{where_str} {inner_order} LIMIT {per_page} OFFSET {offset}) AS items
-        {outer_order}
-        "#,
-        price_sub = price_sub,
-        category_sub = category_sub,
-        where_str = where_str,
-        inner_order = inner_order,
-        per_page = per_page,
-        offset = offset,
-        outer_order = outer_order,
-    );
-    let count_str = format!("SELECT COUNT(*) FROM items{}", where_str);
+    query_str.push_str(&format!(
+        " {} LIMIT {} OFFSET {}",
+        order_clause, per_page, offset
+    ));
 
     // Build the execution queries dynamically
     let mut query = sqlx::query_as::<_, Item>(&query_str);
@@ -234,6 +230,8 @@ pub async fn get_item(id: String, state: State<'_, AppState>) -> Result<ItemDeta
     .fetch_all(&state.db_pool)
     .await
     .unwrap_or_default();
+    // Keep `item.price_tiers` and the root `price_tiers` identical (never null).
+    item.price_tiers = Some(price_tiers.clone());
 
     let active_batches = sqlx::query_as::<_, crate::db::models::item::ActiveBatch>(
         r#"
@@ -251,9 +249,6 @@ pub async fn get_item(id: String, state: State<'_, AppState>) -> Result<ItemDeta
     .fetch_all(&state.db_pool)
     .await
     .map_err(|e| e.to_string())?;
-
-    // Same shape as get_items_filtered: `item.price_tiers` is always an array, never null.
-    item.price_tiers = Some(price_tiers.clone());
 
     Ok(ItemDetail {
         item,
@@ -535,7 +530,7 @@ pub async fn save_item_price_tiers(
         .bind(&item_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Failed to clear price tiers: {}", e))?;
 
     for (idx, t) in tiers.iter().enumerate() {
         let max_qty = t.get("max_qty").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -543,7 +538,6 @@ pub async fn save_item_price_tiers(
         if max_qty > 0.0 && price > 0.0 {
             let id = Uuid::new_v4().to_string();
             let tier_level = (idx + 1) as i64;
-            // A failed insert must surface (and roll the whole replacement back), not vanish silently.
             sqlx::query(
                 "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES (?, ?, ?, ?, ?, ?)"
             )
@@ -555,7 +549,7 @@ pub async fn save_item_price_tiers(
             .bind(price)
             .execute(&mut *tx)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Failed to save price tier: {}", e))?;
         }
     }
 

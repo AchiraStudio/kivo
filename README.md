@@ -1,4 +1,4 @@
-# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.7.2)
+# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.8.0)
 
 <div align="center">
 
@@ -7,7 +7,7 @@
 **Next-Generation Offline-First Point of Sale & Enterprise Resource Planning**  
 *Engineered with Rust, Tauri 2.0, React 19, SQLite, and Supabase Cloud Sync.*
 
-[![Release](https://img.shields.io/badge/version-1.7.2-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
+[![Release](https://img.shields.io/badge/version-1.8.0-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
 [![Rust](https://img.shields.io/badge/rust-2021%20edition-orange.svg)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/tauri-v2.0-24C8D8.svg)](https://tauri.app/)
 [![React](https://img.shields.io/badge/react-v19-61DAFB.svg)](https://react.dev/)
@@ -64,11 +64,11 @@ Anda juga **tidak perlu menginstal aplikasi di setiap kasir**: nyalakan **Host Q
 * **Input Pelanggan Cepat:** Form pelanggan di HP, filter tier, telepon/WhatsApp, **Perpanjang** member satu ketukan, dan tambah pelanggan langsung dari kasir.
 * **Rilis Windows + Android Sekaligus:** Satu tag versi membangun installer Windows dan APK, lalu menerbitkannya dalam satu rilis.
 
-Catatan rilis lengkap: [`RELEASE_NOTES_v1.6.0.md`](RELEASE_NOTES_v1.6.0.md).
+Catatan rilis lengkap: [GitHub Releases](https://github.com/AchiraStudio/kivo/releases/tag/v1.6.0).
 
 ### Sorotan v1.5.5
 
-* **Scanner 2D (QR / DataMatrix GS1)**, **Registrasi Cepat** barcode, scan langsung ke keranjang, dan pembacaan scan yang lebih andal. Lihat [`RELEASE_NOTES_v1.5.5.md`](RELEASE_NOTES_v1.5.5.md).
+* **Scanner 2D (QR / DataMatrix GS1)**, **Registrasi Cepat** barcode, scan langsung ke keranjang, dan pembacaan scan yang lebih andal. Lihat [catatan rilis v1.5.5](https://github.com/AchiraStudio/kivo/releases/tag/v1.5.5).
 
 ### Sorotan v1.5.4
 
@@ -76,7 +76,7 @@ Catatan rilis lengkap: [`RELEASE_NOTES_v1.6.0.md`](RELEASE_NOTES_v1.6.0.md).
 ┌────────────────────────────────────────────────────────────────────────┐
 │                         HIGHLIGHT RILIS KIVO v1.5.4                    │
 ├────────────────────────────────────────────────────────────────────────┤
-│ 🔌 MCP Server Bawaan   · Hubungkan Claude/Cursor ke data Kivo (40 tool)│
+│ 🔌 MCP Server Bawaan   · Hubungkan Claude/Cursor ke data Kivo (59 tool)│
 │ 📷 Scan Kamera         · Scan barcode via kamera HP/tablet di semua    │
 │                          alur stok, penerimaan, dan kasir              │
 │ 🔫 Scanner Hardware    · Hook baru: bunyi beep, anti salah-scan        │
@@ -89,7 +89,7 @@ Catatan rilis lengkap: [`RELEASE_NOTES_v1.6.0.md`](RELEASE_NOTES_v1.6.0.md).
 * **Hook Scanner Hardware Baru:** Opsi `enabled`, `minLength`, `maxKeyIntervalMs`, `allowInInputs`, dan `playBeep`; scan diakhiri `Enter` atau `Tab`, mengabaikan kombinasi Ctrl/Alt/Meta, dan memberi nada beep saat berhasil/gagal.
 * **Kivo AI Diperkuat:** Toolset AI naik menjadi 45 tool (termasuk `bulk_add_items`, `bulk_stock_opname`, edit harga eceran/grosir/HPP, buat & hapus promo). AI memakai default cerdas dan tidak lagi menanyakan field opsional berulang kali.
 
-Catatan rilis lengkap: [`RELEASE_NOTES_v1.5.4.md`](RELEASE_NOTES_v1.5.4.md) · versi sebelumnya: [v1.5.3](RELEASE_NOTES_v1.5.3.md), [v1.5.2](RELEASE_NOTES_v1.5.2.md), [v1.4.0](RELEASE_NOTES_v1.4.0.md), [v1.3.2](RELEASE_NOTES_v1.3.2.md).
+Catatan rilis lengkap: [GitHub Releases](https://github.com/AchiraStudio/kivo/releases/tag/v1.5.4) · semua versi: [daftar rilis](https://github.com/AchiraStudio/kivo/releases).
 
 ### Sorotan Rilis Sebelumnya (v1.4.0 – v1.5.3)
 
@@ -155,15 +155,18 @@ Catatan rilis lengkap: [`RELEASE_NOTES_v1.5.4.md`](RELEASE_NOTES_v1.5.4.md) · v
   - Neraca Saldo (*Trial Balance*)
 * **Valuasi Persediaan:** Pilihan **Average (Rata-rata)**, **FIFO**, atau **LIFO**.
 
-### 5. 🤖 Kivo AI Assistant (BYOK)
-* **Asisten Bisnis Interaktif:** Akses cepat dari tombol di Topbar atau shortcut keyboard.
-* **Function Calling Cerdas (45 tool):** Membaca dan mengubah data SQLite lokal untuk menjawab dan mengerjakan permintaan Anda:
-  - *"Berapa omset toko hari ini dan metode bayar apa yang paling dominan?"*
-  - *"Sebutkan 5 produk dengan stok menipis yang harus segera di-order!"*
-  - *"Tambahkan 20 barang ini sekaligus: ..."* (input massal dalam 1 langkah)
-  - *"Cek apakah ada obat/barang yang kadaluarsa bulan depan."*
-* **Batasan Aman:** AI menolak aksi admin destruktif (reset database, hapus user, ubah hak akses, ubah konfigurasi cloud/API key).
-* **Model Fleksibel:** Kompatibel dengan model OpenAI (`gpt-4o-mini`, `gpt-4o`, `o3-mini`, dll.) menggunakan API Key Anda sendiri.
+### 5. 🤖 Kivo AI (Claude Code, Codex, Antigravity)
+* **Jendela AI tersendiri:** Tombol AI di title bar membuka jendela chat yang menjalankan CLI agent di PC ini dengan akun Anda sendiri.
+* **Langsung tersambung ke data toko:** Kivo MCP dipasang otomatis, tanpa API key dan tanpa setup manual.
+* **Pilih sendiri:** asisten, model, effort, mode izin (Lihat saja, Rencana, Boleh ubah data, Akses penuh), internet, alat dan perintah.
+* **Riwayat tersimpan:** chat lama bisa dibuka, dicari, diganti nama, dan dilanjutkan.
+* **Kunci oleh pemilik:** model, effort, dan mode bisa dikunci per pengguna dan per PC.
+* **Ringkas otomatis:** saat percakapan mencapai batas konteks (bawaan 400 ribu token, bisa diubah atau dimatikan di meteran Konteks), AI meringkasnya lalu lanjut di percakapan baru. Berlaku untuk semua CLI. Isi chat di layar tetap utuh.
+* **Lampiran apa saja:** gambar (tempel langsung dengan Ctrl+V, dari clipboard atau link gambar di internet), PDF, Excel, Word, PowerPoint, CSV, teks, dan semua jenis file lain, lewat tombol klip atau diseret ke kotak pesan. File disimpan di PC lalu dibuka asisten lewat alat baca file miliknya sendiri (PDF, Excel, Word, dan PowerPoint dibuatkan salinan teks otomatis), jadi tidak ada batas panjang pesan. Maksimal 10 file (50 MB per file) dan 6 gambar (8 MB per gambar, gambar besar dikecilkan otomatis).
+* **Pemakaian & limit:** sisa limit 5 jam dan mingguan tiap asisten tampil di menu kiri (Claude Code, Antigravity per kelompok model, Codex).
+* **Hemat bawaan:** chat baru memakai model termurah (Haiku, Hydrogen) dengan effort sedang, kecuali pemilik mengunci atau menetapkan bawaan lain.
+* **Status jawaban:** Menunggu, Berpikir, Menganalisis, lalu Menulis. Panah di baris status membuka daftar alat dan perintah yang dipakai.
+* **Pembersihan otomatis:** pembaruan ini menghapus pintasan "Kivo + AGY" dan folder `%LOCALAPPDATA%\KivoAIO` sisa script setup lama (hanya file milik script itu). Kivo dan agy tidak dihapus.
 
 ### 6. ☁️ Kivo Cloud & Multi-Branch Sync
 * **Sinkronisasi 34 Tabel Supabase:** Data master, transaksi, promo, dan jurnal tersinkronisasi antar cabang.
@@ -188,8 +191,8 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 | **Autentikasi** | `Authorization: Bearer kivo_mcp_...` |
 | **Jangkauan** | Hanya `127.0.0.1` (tidak dapat diakses dari perangkat lain) |
 | **Platform** | Aplikasi desktop (tidak aktif di Android/iOS) |
-| **Jumlah tool** | 57 tool, dengan anotasi *read-only* / *destructive* |
-| **Petunjuk untuk AI** | Dikirim di respons `initialize` (field `instructions`) dan tersedia sebagai resource `kivo://docs/instructions` — berisi aturan bisnis: mata uang, `cost_price` vs `avg_hpp`, model harga/satuan/tier, alur `bulk_update_items` + `dry_run`. Sumber: [`mcp_instructions.md`](src-tauri/src/commands/mcp_instructions.md) |
+| **Jumlah tool** | 59 tool, dengan anotasi *read-only* / *destructive* |
+| **Panduan untuk agen AI** | Dikirim otomatis pada `initialize` (field `instructions`) dan tersedia sebagai resource `kivo://docs/instructions` |
 
 ### Cara Menghubungkan
 1. Jalankan Kivo desktop (`npm run tauri dev` atau aplikasi terinstal). Server aktif otomatis.
@@ -205,14 +208,17 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 ### Tool yang Tersedia
 | Kategori | Tool |
 | :--- | :--- |
-| **Inventaris** | `search_items`, `get_item_detail`, `add_item`, `bulk_add_items`, `update_item`, `delete_item` |
+| **Inventaris** | `search_items` (mendukung `fields`, filter kategori/merek, urutan), `get_item_detail`, `add_item`, `bulk_add_items`, `update_item` (harga per satuan/tier & harga bertingkat qty), `bulk_update_items` (mode `updates` atau aturan `adjust`, dengan `dry_run`), `delete_item` |
 | **Stok** | `get_stock_overview`, `get_low_stock_alerts`, `get_expiring_items`, `get_stock_valuation`, `adjust_stock`, `bulk_stock_opname` |
-| **Katalog** | `get_categories`, `add_category`, `get_brands`, `add_brand` |
-| **Pembelian** | `get_suppliers`, `add_supplier`, `get_purchase_orders`, `receive_goods_direct` |
-| **Pelanggan & Klinik** | `get_customers`, `add_customer`, `get_health_records`, `save_health_record` |
-| **Penjualan & Promo** | `get_sales`, `get_sales_summary`, `get_top_selling_items`, `get_sales_by_payment_method`, `get_promos`, `toggle_promo_active` |
-| **Akuntansi** | `get_accounts`, `create_account`, `record_cash_in`, `record_cash_out`, `get_profit_loss`, `get_balance_sheet` |
+| **Analisis & Kalkulasi** | `get_margin_report` (margin/markup + harga target), `get_reorder_suggestions` (saran restok dari kecepatan penjualan), `get_dead_stock` (modal yang mengendap), `get_abc_analysis` (Pareto A/B/C), `get_data_quality_report` (audit katalog) |
+| **Katalog** | `get_categories`, `add_category`, `update_category`, `delete_category`, `get_brands`, `add_brand`, `update_brand`, `delete_brand` |
+| **Pembelian** | `get_suppliers`, `add_supplier`, `update_supplier`, `toggle_supplier_active`, `get_purchase_orders`, `create_purchase_order`, `get_purchase_order_lines`, `cancel_purchase_order`, `receive_goods_direct` |
+| **Pelanggan & Klinik** | `get_customers`, `add_customer`, `update_customer`, `toggle_customer_active`, `get_health_records`, `save_health_record` |
+| **Penjualan & Promo** | `get_sales`, `get_sales_summary`, `get_top_selling_items`, `get_sales_by_payment_method`, `get_promos`, `toggle_promo_active`, `delete_promo` |
+| **Akuntansi** | `get_accounts`, `create_account`, `update_account`, `record_cash_in`, `record_cash_out`, `get_profit_loss`, `get_balance_sheet` |
 | **Admin (terbatas)** | `get_users`, `add_user`, `get_workspaces`, `create_workspace` |
+
+> 💡 **Ubah harga massal dengan aman:** panggil `bulk_update_items` dengan `adjust` (mis. naikkan harga satu merek 5% dibulatkan ke 100, atau harga = modal × 1,25). Mode `adjust` secara bawaan *dry run*: hasilnya hanya pratinjau (nilai lama → baru) sampai Anda mengulang dengan `dry_run: false`.
 
 > ⚠️ Tool bertanda tulis mengubah **data produksi** secara langsung. Kontrol admin destruktif (reset database, ubah hak akses, hapus user, konfigurasi cloud/API key) sengaja **tidak** diekspos. Perlakukan token seperti password.
 
@@ -247,10 +253,6 @@ flowchart TD
         SupaDB[("PostgreSQL Remote\n(RLS, Realtime, Triggers)")]
     end
 
-    subgraph AIInfra ["OpenAI Platform"]
-        OpenAIAPI["OpenAI API (Function Calling)"]
-    end
-
     HostUI <-->|Tauri IPC| TauriCore
     TauriCore <-->|Local Read/Write| SQLite
     TauriCore --> LANServer
@@ -262,7 +264,6 @@ flowchart TD
     Cursor <-->|MCP over HTTP| MCPServer
 
     SyncWorker <-->|REST API + WebSockets| SupaDB
-    HostUI -.->|Direct / Proxy Stream| OpenAIAPI
 ```
 
 ---
@@ -273,7 +274,7 @@ Kivo menerapkan model keamanan zero-trust:
 
 1. **Tanpa Kredensial Bawaan:** Tidak ada token API, URL Supabase, atau fallback secret di dalam kode sumber maupun file binary rilis.
 2. **Tanpa Compile-Time Leaks:** Makro `option_env!` telah dihapus seluruhnya dari backend Rust, mencegah kebocoran env mesin developer ke aplikasi pengguna.
-3. **Penyimpanan Terisolasi:** Kredensial Supabase dan OpenAI disimpan di SQLite lokal (`global_settings`) dan `localStorage` pengguna.
+3. **Penyimpanan Terisolasi:** Kredensial Supabase disimpan di SQLite lokal (`global_settings`) dan `localStorage` pengguna.
 4. **Pembersihan Cloud Aman (Safe Cloud Nuke):** Dirancang hierarkis (child-to-parent) dan **mengecualikan secara mutlak** tabel `users`, `user_roles`, `workspaces`, dan `workspace_members`.
 5. **MCP Hanya Lokal & Berautentikasi:** Server MCP hanya mendengarkan di `127.0.0.1`, mewajibkan Bearer token, dan tidak mengekspos kontrol admin destruktif.
 
@@ -376,8 +377,8 @@ Saat pertama kali membuka aplikasi di komputer baru, Kivo menampilkan **Onboardi
    * Buat project gratis di [supabase.com](https://supabase.com).
    * Buka **SQL Editor** di Supabase, lalu jalankan [`supabase_full_bootstrap.sql`](supabase_full_bootstrap.sql).
    * Salin **Project URL** dan **Anon Key** ke setup wizard.
-4. **Kivo AI Assistant (BYOK - Opsional):**
-   * Masukkan API Key OpenAI Anda (`sk-...`) dari [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
+4. **Kivo AI (Opsional):**
+   * Setelah masuk, tekan tombol AI di title bar lalu hubungkan akun Claude, ChatGPT, atau Google Anda.
 5. **Buat Akun Pemilik (Master Owner):** Tentukan username dan password untuk akun administrator tertinggi.
 6. **Selesai:** Anda langsung diarahkan ke Dashboard utama.
 
@@ -435,7 +436,7 @@ kivo/
 │   │   ├── reports/              # Laporan Penjualan, Laba, Mutasi
 │   │   └── settings/             # Umum, Cloud, Hardware, User, MCP Server
 │   ├── hooks/                    # useRealtimeSync, useBarcodeScanner
-│   ├── lib/                      # API Client, aiTools, aiClient, Supabase, Permissions, ESC/POS
+│   ├── lib/                      # API Client, agent, Supabase, Permissions, ESC/POS
 │   └── store/                    # State Management (Zustand)
 ├── src-tauri/                    # Backend Desktop (Rust + Tauri v2)
 │   ├── src/
@@ -447,7 +448,7 @@ kivo/
 │   └── tauri.conf.json           # Konfigurasi Window, Bundle, dan Versi
 ├── demo/                         # Situs showcase: UI Kivo asli + host tiruan (lihat demo/README.md)
 ├── scripts/                      # Skrip build (termasuk build APK Android)
-├── hprt-sdk/                     # SDK & DLL Vendor Printer HPRT
+├── hprt-sdk/                     # SDK vendor printer HPRT (lokal saja, tidak di-commit; ada di .gitignore)
 ├── supabase_full_bootstrap.sql   # Skrip DDL lengkap untuk Supabase Cloud
 └── supabase_full_schema.sql      # Skrip skema referensi
 ```

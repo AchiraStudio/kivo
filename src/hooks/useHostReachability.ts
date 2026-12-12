@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getHostUrl, isRemoteClient } from '../lib/runtime';
+import { getHostUrl, hostHeaders, isRemoteClient } from '../lib/runtime';
 
 export type HostLink = 'online' | 'offline' | 'checking';
 
@@ -16,6 +16,7 @@ export function useHostReachability(intervalMs = 15000) {
     if (!remote) return;
     try {
       const res = await fetch(`${getHostUrl()}/api/lan/version`, {
+        headers: hostHeaders(),
         signal: AbortSignal.timeout(4000),
         cache: 'no-store',
       });

@@ -235,39 +235,6 @@ export function installMockHost(): MockHost {
     apoteker: ['sales.create', 'items.view', 'items.edit', 'inventory.view', 'inventory.adjust', 'crm.customers', 'reports.view'],
   };
 
-  // ----- scripted Kivo AI -----
-  const aiReply = (messages: Row[]) => {
-    const last = [...messages].reverse().find((m) => m.role === 'user')?.content?.toLowerCase() || '';
-    const today = dateStr(now);
-    const todaySales = salesIn(today, today);
-    const revenue = todaySales.reduce((s, x) => s + x.grand_total, 0);
-    const profit = todaySales.reduce((s, x) => s + x.grand_total - (x.total_cogs || 0), 0);
-    const rp = (n: number) => `Rp ${Math.round(n).toLocaleString('id-ID')}`;
-    let content: string;
-    if (/stok|habis|menipis|restock/.test(last)) {
-      const low = db.items.filter((i) => i.current_stock <= i.min_stock).slice(0, 5);
-      content =
-        `**${low.length} produk perlu restock:**\n` +
-        low.map((i) => `- ${i.name}: sisa ${i.current_stock} ${i.base_unit_name} (min ${i.min_stock})`).join('\n') +
-        '\n\nMau saya buatkan draft pesanan pembelian?';
-    } else if (/pelanggan|member|vip/.test(last)) {
-      const top = db.customers
-        .filter((c) => c.customer_tier !== 'regular')
-        .sort((a, b) => b.loyalty_points - a.loyalty_points)
-        .slice(0, 4);
-      content =
-        '**Member teratas bulan ini:**\n' +
-        top.map((c, i) => `${i + 1}. ${c.name} (${c.customer_tier.toUpperCase()}): ${c.loyalty_points} poin`).join('\n');
-    } else if (/laba|untung|profit/.test(last)) {
-      content = `Laba kotor hari ini **${rp(profit)}** dari omzet ${rp(revenue)} (margin ${revenue ? ((profit / revenue) * 100).toFixed(1) : 0}%).`;
-    } else {
-      content =
-        `**Ringkasan hari ini:**\n- Omzet: ${rp(revenue)}\n- Transaksi: ${todaySales.length}\n- Laba kotor: ${rp(profit)}\n\n` +
-        'Tanyakan stok, pelanggan, atau laba kapan saja.';
-    }
-    return { choices: [{ message: { role: 'assistant', content } }] };
-  };
-
   // =====================================================================================
   const handlers: Record<string, (p: Params) => any> = {
     // --- session & settings ---
@@ -942,7 +909,6 @@ export function installMockHost(): MockHost {
       { device_id: 'p3', device_name: 'Tablet Gudang', role: 'child', ip_address: '192.168.1.34', http_port: 3699, workspace_id: 'ws_demo', last_seen: Date.now(), is_self: false, is_paired: true },
     ],
     get_mcp_status: () => ({ running: true, enabled: true, port: 3700, url: 'http://127.0.0.1:3700/mcp', token: 'kivo_mcp_demo_token', tool_count: 40, last_call_at: null, total_calls: 128 }),
-    send_ai_chat_request: (p) => aiReply(p.request?.messages || []),
   };
 
   // ----- fetch interception -----

@@ -19,6 +19,14 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
+            // The AI window replaced the old PowerShell setup script; clear what it left on this PC.
+            let cleanup_handle = handle.clone();
+            std::thread::spawn(move || {
+                let removed = commands::legacy::remove_old_setup(&cleanup_handle);
+                if !removed.is_empty() {
+                    println!("🧹 Sisa script lama dihapus: {}", removed.join(", "));
+                }
+            });
             // From here on every Rust panic is written to crash.log, which the app shows on the
             // next launch. Without this a crash on a phone left no trace anyone could read.
             if let Some(path) = commands::crashlog::log_path(&handle) {
@@ -88,6 +96,9 @@ pub fn run() {
 
                 if has_completed == "true" {
                     commands::lan::start_lan_http_server(pool_for_lan.clone(), handle_for_lan.clone(), 3699).await;
+                    if commands::online::setting(&pool_for_lan, "online_autostart").await == "true" {
+                        commands::online::start(handle_for_lan.clone());
+                    }
                     if lan_enabled == "true" || lan_enabled == "1" {
                         commands::lan::spawn_lan_discovery_service(pool_for_lan, handle_for_lan).await;
                     }
@@ -97,6 +108,20 @@ pub fn run() {
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
+        // Closing the main window closes its pop-out page windows too, so they never outlive it.
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    commands::agent::stop_all();
+                    commands::online::stop();
+                    for (label, w) in window.app_handle().webview_windows() {
+                        if label.starts_with("page-") {
+                            let _ = w.close();
+                        }
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::masters::get_brands,
             commands::masters::add_brand,
@@ -280,8 +305,31 @@ pub fn run() {
             commands::lan::lan_remote_kick_drawer,
             commands::lan::lan_remote_print_receipt,
 
+            // Kivo AI workspace (Claude Code / Codex / Antigravity CLI)
+            commands::agent::agent_providers,
+            commands::agent::agent_login,
+            commands::agent::agent_list_sessions,
+            commands::agent::agent_get_session,
+            commands::agent::agent_rename_session,
+            commands::agent::agent_delete_session,
+            commands::agent::agent_send,
+            commands::agent::agent_stop,
+            commands::agent_images::agent_image,
+            commands::agent_images::agent_fetch_image,
+            commands::agent_usage::agent_usage,
+            commands::agent_usage::agent_usage_refresh,
+            commands::online::online_status,
+            commands::online::online_start,
+            commands::online::online_stop,
+            commands::online::online_new_key,
+            commands::online::online_save_settings,
+            commands::online::online_connect,
+            commands::online::online_copy_database,
+            commands::online::restart_app,
+            commands::agent_policy::agent_access,
+            commands::agent_policy::agent_set_policy,
+
             // AI Native Request
-            commands::ai::send_ai_chat_request,
 
             // App Updater
             commands::updater::check_for_updates,

@@ -23,6 +23,22 @@ use tower_http::cors::CorsLayer;
 const UDP_DISCOVERY_PORT: u16 = 3698;
 const DEFAULT_HTTP_PORT: u16 = 3699;
 
+use crate::commands::online::{KEY_HEADER, GATEWAY_PORT};
+
+/// A paired main PC is either an IP on this network, or the full address of an online link.
+pub(crate) fn parent_url(address: &str, port: u16) -> String {
+    if address.starts_with("http://") || address.starts_with("https://") {
+        address.trim_end_matches('/').to_string()
+    } else {
+        format!("http://{}:{}", address, port)
+    }
+}
+
+/// The key from the online link, empty for a plain Wi-Fi pairing.
+async fn parent_key(pool: &SqlitePool) -> String {
+    crate::commands::online::setting(pool, "lan_paired_parent_key").await
+}
+
 pub const SNAPSHOT_TABLES: &[&str] = &[
     "branches",
     "role_default_permissions",
@@ -84,6 +100,7 @@ pub struct LanStatus {
     pub paired_parent_ip: Option<String>,
     pub paired_parent_port: Option<u16>,
     pub paired_parent_name: Option<String>,
+    pub paired_parent_key: String,
     pub last_sync_time: Option<String>,
     pub last_sync_status: Option<String>,
     pub last_sync_error: Option<String>,
@@ -331,18 +348,8 @@ pub async fn start_lan_http_server(pool: SqlitePool, app_handle: AppHandle, port
         app_handle: app_handle.clone(),
     };
 
-    let router = Router::new()
-        .route("/api/lan/info", get(handle_lan_info))
+    let router = api_routes()
         .route("/api/lan/active_session", get(handle_active_session))
-        .route("/api/lan/poll", get(handle_lan_poll))
-        .route("/api/lan/version", get(handle_lan_version))
-        .route("/api/lan/rpc", post(handle_lan_rpc))
-        .route("/api/lan/export_snapshot", get(handle_export_snapshot))
-        .route("/api/lan/queue/push", post(handle_queue_push))
-        .route("/api/lan/queue/pull", get(handle_queue_pull))
-        .route("/api/lan/remote/kick_drawer", post(handle_remote_kick_drawer))
-
-        .route("/api/lan/remote/print_receipt", post(handle_remote_print_receipt))
         .route("/api/lan/pair_with_parent", post(handle_pair_with_parent))
         .fallback(handle_web_asset)
         .layer(CorsLayer::permissive())
@@ -363,6 +370,51 @@ pub async fn start_lan_http_server(pool: SqlitePool, app_handle: AppHandle, port
             }
         }
     });
+}
+
+fn api_routes() -> Router<ServerContext> {
+    Router::new()
+        .route("/api/lan/info", get(handle_lan_info))
+        .route("/api/lan/poll", get(handle_lan_poll))
+        .route("/api/lan/version", get(handle_lan_version))
+        .route("/api/lan/rpc", post(handle_lan_rpc))
+        .route("/api/lan/export_snapshot", get(handle_export_snapshot))
+        .route("/api/lan/export_database", get(handle_export_database))
+        .route("/api/lan/queue/push", post(handle_queue_push))
+        .route("/api/lan/queue/pull", get(handle_queue_pull))
+        .route("/api/lan/remote/kick_drawer", post(handle_remote_kick_drawer))
+        .route("/api/lan/remote/print_receipt", post(handle_remote_print_receipt))
+}
+
+async fn handle_export_database(AxumState(ctx): AxumState<ServerContext>, headers: axum::http::HeaderMap) -> Response {
+    crate::commands::online::export_database(&ctx.pool, &ctx.app_handle, &headers).await
+}
+
+/// The server the internet tunnel talks to. Only reachable from this PC, and every request needs the
+/// key. Started once, when online access is first switched on.
+pub(crate) async fn start_gateway(pool: SqlitePool, app_handle: AppHandle) -> Result<(), String> {
+    static STARTED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    STARTED
+        .get_or_try_init(|| async move {
+            let router = api_routes()
+                // Never hand out a signed-in session over the internet: people type their password.
+                .route("/api/lan/active_session", get(|| async { Json(serde_json::json!({ "success": false })) }))
+                .fallback(handle_web_asset)
+                .layer(axum::middleware::from_fn_with_state(pool.clone(), crate::commands::online::require_key))
+                .layer(CorsLayer::permissive())
+                .with_state(ServerContext { pool, app_handle });
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", GATEWAY_PORT))
+                .await
+                .map_err(|e| format!("Port {} sedang dipakai: {}", GATEWAY_PORT, e))?;
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = axum::serve(listener, router).await {
+                    eprintln!("❌ [Online] Gateway error: {}", e);
+                }
+            });
+            Ok::<(), String>(())
+        })
+        .await
+        .map(|_| ())
 }
 
 /// Serves the bundled web app so phones and tablets on the same Wi-Fi can open the
@@ -801,12 +853,22 @@ async fn handle_lan_rpc(
             crate::commands::masters::get_banks(state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
         }
         "get_settings" => {
-            crate::commands::masters::get_settings(state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
+            crate::commands::masters::get_settings(state).await.map(|d| {
+                let mut list = serde_json::to_value(d).unwrap_or_default();
+                if let Some(rows) = list.as_array_mut() {
+                    rows.retain(|r| !r.get("key").and_then(|k| k.as_str()).is_some_and(crate::commands::online::is_private_setting));
+                }
+                list
+            })
         }
         "set_setting" => {
             let key: String = p.get("key").and_then(|v| v.as_str()).unwrap_or_default().to_string();
             let value: String = p.get("value").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-            crate::commands::masters::set_setting(key, value, state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
+            if crate::commands::online::is_private_setting(&key) {
+                Err("Pengaturan ini hanya bisa diubah di PC utama.".to_string())
+            } else {
+                crate::commands::masters::set_setting(key, value, state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
+            }
         }
 
         // --- CUSTOMERS ---
@@ -1136,7 +1198,10 @@ async fn handle_lan_rpc(
             crate::commands::sync::get_sync_status(state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
         }
         "get_lan_status" => {
-            get_lan_status(state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
+            get_lan_status(state).await.map(|mut d| {
+                d.paired_parent_key.clear(); // never hand this PC's key to another device
+                serde_json::to_value(d).unwrap_or_default()
+            })
         }
         "get_lan_peers" => {
             get_lan_peers(state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
@@ -1152,12 +1217,6 @@ async fn handle_lan_rpc(
             let printer_name: String = p.get("printerName").or_else(|| p.get("printer_name")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             let bytes: Vec<u8> = p.get("bytes").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
             crate::commands::maintenance::print_raw_receipt(printer_name, bytes).await.map(|d| serde_json::to_value(d).unwrap_or_default())
-        }
-        "send_ai_chat_request" => {
-            match serde_json::from_value(p) {
-                Ok(req) => crate::commands::ai::send_ai_chat_request(req, state).await,
-                Err(e) => Err(format!("Format permintaan AI tidak valid: {}", e)),
-            }
         }
         "receive_cloud_sync" => {
             let table_name: String = p.get("tableName").or_else(|| p.get("table_name")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -1266,7 +1325,6 @@ fn is_mutating_rpc(cmd: &str) -> bool {
             | "login"
             | "logout"
             | "receive_cloud_sync"
-            | "send_ai_chat_request"
             | "sysadmin_get_workspaces"
             | "kick_cash_drawer"
             | "print_escpos"
@@ -1729,14 +1787,14 @@ pub async fn spawn_lan_discovery_service(pool: SqlitePool, app_handle: AppHandle
                         }));
                     }
 
-                    let push_url = format!("http://{}:{}/api/lan/queue/push", parent_ip, parent_port);
+                    let push_url = format!("{}/api/lan/queue/push", parent_url(&parent_ip, parent_port));
                     let push_payload = PushQueueRequest {
                         device_id: get_device_unique_id(),
                         workspace_id: parent_ws_id,
                         items,
                     };
 
-                    match client.post(&push_url).json(&push_payload).send().await {
+                    match client.post(&push_url).header(KEY_HEADER, parent_key(&pool).await).json(&push_payload).send().await {
                         Ok(res) if res.status().is_success() => {
                             let now_ts = chrono::Utc::now().to_rfc3339();
                             for q_id in ids_to_mark {
@@ -1765,8 +1823,8 @@ pub async fn spawn_lan_discovery_service(pool: SqlitePool, app_handle: AppHandle
                     .unwrap_or_default()
                     .unwrap_or_else(|| "2000-01-01T00:00:00Z".to_string());
 
-                let pull_url = format!("http://{}:{}/api/lan/queue/pull?since={}", parent_ip, parent_port, last_pull_ts);
-                match client.get(&pull_url).send().await {
+                let pull_url = format!("{}/api/lan/queue/pull?since={}", parent_url(&parent_ip, parent_port), last_pull_ts);
+                match client.get(&pull_url).header(KEY_HEADER, parent_key(&pool).await).send().await {
                     Ok(res) if res.status().is_success() => {
                         if let Ok(data) = res.json::<PullQueueResponse>().await {
                             let mut pulled_any = false;
@@ -1908,6 +1966,7 @@ pub async fn get_lan_status(state: tauri::State<'_, crate::AppState>) -> Result<
         paired_parent_ip,
         paired_parent_port,
         paired_parent_name,
+        paired_parent_key: parent_key(&state.db_pool).await,
         last_sync_time,
         last_sync_status,
         last_sync_error,
@@ -2086,17 +2145,21 @@ pub async fn test_lan_connection(
     ip: String,
     port: Option<u16>,
 ) -> Result<LanConnectionTestResult, String> {
-    let port = port.unwrap_or(DEFAULT_HTTP_PORT);
+    probe_parent(&ip, port.unwrap_or(DEFAULT_HTTP_PORT), "").await
+}
+
+pub(crate) async fn probe_parent(ip: &str, port: u16, key: &str) -> Result<LanConnectionTestResult, String> {
     let trimmed_ip = ip.trim();
-    let url = format!("http://{}:{}/api/lan/info", trimmed_ip, port);
+    let url = format!("{}/api/lan/info", parent_url(trimmed_ip, port));
     let start_time = Instant::now();
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
+        // An online link takes a round trip through Cloudflare, a Wi-Fi address answers at once.
+        .timeout(Duration::from_secs(if trimmed_ip.starts_with("https://") { 10 } else { 3 }))
         .build()
         .map_err(|e| e.to_string())?;
 
-    match client.get(&url).send().await {
+    match client.get(&url).header(KEY_HEADER, key).send().await {
         Ok(res) if res.status().is_success() => {
             let latency_ms = start_time.elapsed().as_millis() as u64;
             if let Ok(info) = res.json::<serde_json::Value>().await {
@@ -2177,7 +2240,7 @@ pub async fn connect_lan_parent(
     let port = parent_port.unwrap_or(DEFAULT_HTTP_PORT);
     let trimmed_ip = parent_ip.trim().to_string();
 
-    let test_res = test_lan_connection(trimmed_ip.clone(), Some(port)).await?;
+    let test_res = probe_parent(&trimmed_ip, port, &parent_key(&state.db_pool).await).await?;
     if !test_res.success {
         return Err(test_res.error.unwrap_or_else(|| "Gagal terhubung ke Perangkat Induk.".to_string()));
     }
@@ -2223,7 +2286,7 @@ pub async fn disconnect_lan_parent(
     app_handle: AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<(), String> {
-    for key in &["lan_paired_parent_ip", "lan_paired_parent_port", "lan_paired_parent_name"] {
+    for key in &["lan_paired_parent_ip", "lan_paired_parent_port", "lan_paired_parent_name", "lan_paired_parent_key"] {
         let _ = sqlx::query("DELETE FROM global_settings WHERE key = ?")
             .bind(key)
             .execute(&state.db_pool)
@@ -2294,11 +2357,12 @@ pub async fn clone_from_parent_internal(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let export_url = format!("http://{}:{}/api/lan/export_snapshot", trimmed_ip, port);
+    let export_url = format!("{}/api/lan/export_snapshot", parent_url(trimmed_ip, port));
     println!("📥 [LAN Sync/Clone] Downloading full snapshot from Parent at {}", export_url);
 
     let res = client
         .get(&export_url)
+        .header(KEY_HEADER, parent_key(pool).await)
         .send()
         .await
         .map_err(|e| format!("Gagal menghubungi Perangkat Induk ({}): {}", export_url, e))?;
@@ -2513,14 +2577,14 @@ pub async fn trigger_lan_sync_now(
             }));
         }
 
-        let push_url = format!("http://{}:{}/api/lan/queue/push", parent_ip, parent_port);
+        let push_url = format!("{}/api/lan/queue/push", parent_url(&parent_ip, parent_port));
         let push_payload = PushQueueRequest {
             device_id: get_device_unique_id(),
             workspace_id: parent_ws_id,
             items,
         };
 
-        let res = client.post(&push_url).json(&push_payload).send().await
+        let res = client.post(&push_url).header(KEY_HEADER, parent_key(&pool).await).json(&push_payload).send().await
             .map_err(|e| format!("Gagal mengirim data ke Induk: {}", e))?;
 
         if res.status().is_success() {
@@ -2545,8 +2609,8 @@ pub async fn trigger_lan_sync_now(
         .unwrap_or_default()
         .unwrap_or_else(|| "2000-01-01T00:00:00Z".to_string());
 
-    let pull_url = format!("http://{}:{}/api/lan/queue/pull?since={}", parent_ip, parent_port, last_pull_ts);
-    let res = client.get(&pull_url).send().await
+    let pull_url = format!("{}/api/lan/queue/pull?since={}", parent_url(&parent_ip, parent_port), last_pull_ts);
+    let res = client.get(&pull_url).header(KEY_HEADER, parent_key(&pool).await).send().await
         .map_err(|e| format!("Gagal mengambil data dari Induk: {}", e))?;
 
     if res.status().is_success() {
@@ -2636,10 +2700,10 @@ pub async fn lan_remote_kick_drawer(
             .build()
             .map_err(|e| e.to_string())?;
 
-        let url = format!("http://{}:{}/api/lan/remote/kick_drawer", parent_ip, paired_parent_port);
+        let url = format!("{}/api/lan/remote/kick_drawer", parent_url(&parent_ip, paired_parent_port));
         let payload = RemoteKickDrawerRequest { printer_name: printer_name.clone() };
 
-        if let Ok(res) = client.post(&url).json(&payload).send().await {
+        if let Ok(res) = client.post(&url).header(KEY_HEADER, parent_key(&state.db_pool).await).json(&payload).send().await {
             if res.status().is_success() {
                 return Ok("Laci kasir server utama berhasil dibuka via LAN!".to_string());
             }
@@ -2674,13 +2738,13 @@ pub async fn lan_remote_print_receipt(
             .build()
             .map_err(|e| e.to_string())?;
 
-        let url = format!("http://{}:{}/api/lan/remote/print_receipt", parent_ip, paired_parent_port);
+        let url = format!("{}/api/lan/remote/print_receipt", parent_url(&parent_ip, paired_parent_port));
         let payload = RemotePrintReceiptRequest {
             printer_name: printer_name.clone(),
             bytes: bytes.clone(),
         };
 
-        if let Ok(res) = client.post(&url).json(&payload).send().await {
+        if let Ok(res) = client.post(&url).header(KEY_HEADER, parent_key(&state.db_pool).await).json(&payload).send().await {
             if res.status().is_success() {
                 return Ok("Struk berhasil dikirim dan dicetak pada server utama via LAN!".to_string());
             }

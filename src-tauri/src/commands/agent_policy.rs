@@ -1,0 +1,217 @@
+//! Who may use which AI model, effort and permission mode on this PC.
+//!
+//! The owner sets one rule for the PC and optionally one per user; a choice must pass both.
+//! `agent_send` checks it, so greying options out in the UI is not the only barrier.
+
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use std::collections::HashMap;
+use tauri::State;
+
+const SETTING_KEY: &str = "ai_policy";
+
+pub const MODES: [&str; 4] = ["read", "plan", "store", "full"];
+
+/// `None` in any field means "no restriction".
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rule {
+    /// Entries are `provider:model`; an empty model means the CLI's own default.
+    pub models: Option<Vec<String>>,
+    pub efforts: Option<Vec<String>>,
+    pub modes: Option<Vec<String>>,
+}
+
+/// What a new chat starts with.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Policy {
+    pub defaults: Option<Choice>,
+    pub device: Rule,
+    /// Keyed by user id.
+    pub users: HashMap<String, Rule>,
+}
+
+/// Modes a role gets unless the owner gave that user a rule of their own.
+fn role_modes(role: &str) -> Vec<String> {
+    let count = match role.to_lowercase().as_str() {
+        "owner" | "sysadmin" => 4,
+        "admin" => 3,
+        _ => 2,
+    };
+    MODES[..count].iter().map(|m| m.to_string()).collect()
+}
+
+fn is_owner(role: &str) -> bool {
+    matches!(role.to_lowercase().as_str(), "owner" | "sysadmin")
+}
+
+fn both(a: &Option<Vec<String>>, b: &Option<Vec<String>>) -> Option<Vec<String>> {
+    match (a, b) {
+        (None, None) => None,
+        (Some(x), None) | (None, Some(x)) => Some(x.clone()),
+        (Some(x), Some(y)) => Some(x.iter().filter(|v| y.contains(v)).cloned().collect()),
+    }
+}
+
+/// The limits that apply to one user on this PC. `modes` is always filled in.
+pub fn resolve(policy: &Policy, user_id: &str, role: &str) -> Rule {
+    let user = policy.users.get(user_id).cloned().unwrap_or_default();
+    let mut modes = user.modes.unwrap_or_else(|| role_modes(role));
+    if let Some(device) = &policy.device.modes {
+        modes.retain(|m| device.contains(m));
+    }
+    Rule {
+        models: both(&user.models, &policy.device.models),
+        efforts: both(&user.efforts, &policy.device.efforts),
+        modes: Some(modes),
+    }
+}
+
+pub fn permit(rule: &Rule, provider: &str, model: &str, effort: &str, mode: &str) -> Result<(), String> {
+    let allows = |list: &Option<Vec<String>>, value: &str| list.as_ref().map_or(true, |l| l.iter().any(|v| v == value));
+    if !allows(&rule.modes, mode) {
+        return Err("Mode izin ini dikunci untuk Anda.".into());
+    }
+    if !allows(&rule.models, &format!("{}:{}", provider, model)) {
+        return Err("Model ini dikunci. Pilih model lain.".into());
+    }
+    // Antigravity models without effort levels send none; the others must name an allowed one.
+    let effort_optional = provider == "agy" && effort.is_empty();
+    if !effort_optional && !allows(&rule.efforts, effort) {
+        return Err("Tingkat usaha (effort) ini dikunci. Pilih yang lain.".into());
+    }
+    Ok(())
+}
+
+pub async fn load(state: &State<'_, AppState>) -> Result<Policy, String> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM global_settings WHERE key = ?")
+        .bind(SETTING_KEY)
+        .fetch_optional(&state.db_pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    match raw {
+        // A damaged policy must not silently unlock everything.
+        Some(text) if !text.is_empty() => {
+            serde_json::from_str(&text).map_err(|e| format!("Pengaturan kunci AI rusak: {}", e))
+        }
+        _ => Ok(Policy::default()),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PolicyUser {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Access {
+    pub limits: Rule,
+    pub defaults: Option<Choice>,
+    pub device_name: String,
+    /// Only filled in for the owner, who may edit it.
+    pub policy: Option<Policy>,
+    pub users: Vec<PolicyUser>,
+}
+
+#[tauri::command]
+pub async fn agent_access(token: String, state: State<'_, AppState>) -> Result<Access, String> {
+    let user = super::auth::get_current_user(token, state.clone()).await?;
+    let policy = load(&state).await?;
+    let owner = is_owner(&user.role);
+    let users = if owner {
+        sqlx::query("SELECT id, name, role FROM users ORDER BY name")
+            .fetch_all(&state.db_pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|r| PolicyUser { id: r.get("id"), name: r.get("name"), role: r.get("role") })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Access {
+        limits: resolve(&policy, &user.id, &user.role),
+        defaults: policy.defaults.clone(),
+        device_name: std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "PC ini".into()),
+        policy: owner.then_some(policy),
+        users,
+    })
+}
+
+#[tauri::command]
+pub async fn agent_set_policy(token: String, policy: Policy, state: State<'_, AppState>) -> Result<(), String> {
+    let user = super::auth::get_current_user(token, state.clone()).await?;
+    if !is_owner(&user.role) {
+        return Err("Hanya pemilik yang bisa mengubah kunci AI.".into());
+    }
+    let text = serde_json::to_string(&policy).map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO global_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(SETTING_KEY)
+    .bind(text)
+    .execute(&state.db_pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(values: &[&str]) -> Option<Vec<String>> {
+        Some(values.iter().map(|v| v.to_string()).collect())
+    }
+
+    #[test]
+    fn staff_cannot_change_data_unless_the_owner_allows_it() {
+        let mut policy = Policy::default();
+        let staff = resolve(&policy, "s", "staff");
+        assert!(permit(&staff, "claude", "", "low", "read").is_ok());
+        assert!(permit(&staff, "claude", "", "low", "store").is_err());
+        assert!(permit(&staff, "claude", "", "low", "full").is_err());
+
+        policy.users.insert("s".into(), Rule { modes: list(&["read", "store"]), ..Default::default() });
+        assert!(permit(&resolve(&policy, "s", "staff"), "claude", "", "low", "store").is_ok());
+    }
+
+    #[test]
+    fn a_pc_lock_applies_to_everyone_including_the_owner() {
+        let policy = Policy {
+            device: Rule { models: list(&["claude:haiku"]), efforts: list(&["low"]), modes: list(&["read"]) },
+            ..Default::default()
+        };
+        let owner = resolve(&policy, "o", "owner");
+        assert!(permit(&owner, "claude", "haiku", "low", "read").is_ok());
+        assert!(permit(&owner, "claude", "opus", "low", "read").is_err());
+        assert!(permit(&owner, "claude", "haiku", "max", "read").is_err());
+        assert!(permit(&owner, "claude", "haiku", "low", "full").is_err());
+    }
+
+    #[test]
+    fn user_and_pc_locks_must_both_allow_it() {
+        let mut policy = Policy {
+            device: Rule { models: list(&["claude:haiku", "claude:sonnet"]), ..Default::default() },
+            ..Default::default()
+        };
+        policy.users.insert("u".into(), Rule { models: list(&["claude:sonnet", "claude:opus"]), ..Default::default() });
+        assert_eq!(resolve(&policy, "u", "admin").models, list(&["claude:sonnet"]));
+    }
+}

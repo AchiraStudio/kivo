@@ -114,7 +114,8 @@ export default function HardwareSettings() {
       setDetectedPrinters(allPrinters);
 
       if (!selectedPrinter && allPrinters.length > 0) {
-        const defaultPrinter = allPrinters.find(p => p.Default) ?? allPrinters[0];
+        // A USB receipt printer found on the bus beats the system default ("Microsoft Print to PDF").
+        const defaultPrinter = allPrinters.find(p => p.Name.startsWith('USB:')) ?? allPrinters.find(p => p.Default) ?? allPrinters[0];
         setSelectedPrinter(defaultPrinter.Name);
         setSelectedPrinterPort(defaultPrinter.PortName);
       }

@@ -1,0 +1,1621 @@
+//! Kivo AI workspace: drives the user's own Claude Code, Codex or Antigravity (agy) CLI.
+//!
+//! The CLI does the thinking with the user's own account. Kivo connects it to the store's MCP
+//! tools, streams the answer to the UI, and writes every chat to disk while it arrives, so closing
+//! the window never loses progress.
+//!
+//! Permission modes: `read` and `plan` can only look, `store` can change store data, and none of
+//! those three gets a shell or files. `full` gives the CLI everything it has on this PC.
+//! Who may pick what is decided in `agent_policy`.
+
+use lazy_static::lazy_static;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use uuid::Uuid;
+
+use super::agent_files::{self, FileIn};
+use super::agent_images::{self, ImageIn};
+use super::agent_policy;
+use super::agent_usage;
+
+const EVENT: &str = "kivo:agent";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Provider {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl Provider {
+    fn parse(id: &str) -> Result<Self, String> {
+        match id {
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            "agy" => Ok(Self::Agy),
+            other => Err(format!("Asisten tidak dikenal: {}", other)),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+        }
+    }
+
+    fn login_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => &["auth", "login"],
+            Self::Codex | Self::Agy => &["login"],
+        }
+    }
+}
+
+// ─── saved chats ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Part {
+    Text { text: String },
+    Tool { id: String, name: String, detail: String, status: String },
+    Error { text: String },
+    /// A line between messages, e.g. "conversation summarized".
+    Notice { text: String },
+    /// A picture attached to a message; `file` is its name in the chat's picture folder.
+    Image { name: String, file: String },
+    /// Any other attached file; `file` is its name in the chat's file folder.
+    File { name: String, file: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub role: String,
+    pub parts: Vec<Part>,
+    /// The assistant message of a summarizing run: shown as a notice, never as text.
+    #[serde(default)]
+    pub compact: bool,
+    /// When it was sent (user) or when the answer started, then finished (assistant).
+    #[serde(default)]
+    pub at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    pub owner: String,
+    pub provider: String,
+    pub title: String,
+    /// The CLI's own conversation id, used to resume it.
+    pub cli_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub messages: Vec<Message>,
+    #[serde(default)]
+    pub running: bool,
+    /// What the last message was sent with, so reopening the chat restores the pickers.
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub mode: String,
+    /// Slash commands the CLI reported it supports.
+    #[serde(default)]
+    pub commands: Vec<String>,
+    /// Size of the CLI's conversation in tokens, as reported by the CLI or estimated.
+    #[serde(default)]
+    pub context_tokens: u64,
+    /// Summary of an earlier part of the chat, given to the CLI's next fresh conversation.
+    #[serde(default)]
+    pub summary: String,
+    /// Whether the CLI reported usage during the current run.
+    #[serde(skip)]
+    usage_seen: bool,
+}
+
+/// Asked of the CLI to condense a long conversation before it is replaced by a fresh one.
+/// Longest message agy gets on its command line.
+const LONG_PROMPT: usize = 12_000;
+
+const COMPACT_PROMPT: &str = "Summarize this whole conversation so it can continue in a new session without losing anything that matters. \
+Cover: what the user wants, decisions made, exact names, numbers and ids that were mentioned, what has been done, and what is still open. \
+Do not use any tools. Write in the language of the conversation. At most 600 words.";
+
+fn estimate_tokens(chars: usize) -> u64 {
+    (chars as u64 + 2) / 3
+}
+
+fn thousands(tokens: u64) -> String {
+    if tokens >= 1000 { format!("{}k", tokens / 1000) } else { tokens.to_string() }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub provider: String,
+    pub title: String,
+    pub preview: String,
+    pub updated_at: String,
+    pub running: bool,
+}
+
+/// The start of the newest text in a chat, shown under its title in the history list.
+fn preview(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .flat_map(|m| m.parts.iter().rev())
+        .find_map(|p| match p {
+            Part::Text { text } if !text.trim().is_empty() => Some(text),
+            _ => None,
+        })
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn ai_dir(app: &AppHandle, sub: &str) -> Result<PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("ai").join(sub);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+fn session_path(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    // The id comes from the UI and becomes a file name, so it must be a plain UUID.
+    Uuid::parse_str(id).map_err(|_| "ID chat tidak valid".to_string())?;
+    Ok(ai_dir(app, "sessions")?.join(format!("{}.json", id)))
+}
+
+fn read_session(path: &Path) -> Result<Session, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Chat tidak bisa dibuka: {}", e))?;
+    serde_json::from_str(&text).map_err(|e| format!("File chat rusak: {}", e))
+}
+
+/// Write to a temp file then rename, so a crash mid-write never leaves half a chat.
+fn save_session(app: &AppHandle, session: &Session) -> Result<(), String> {
+    let path = session_path(app, &session.id)?;
+    let tmp = path.with_extension("tmp");
+    let text = serde_json::to_string(session).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+// ─── running processes ────────────────────────────────────────────────────────
+
+struct Run {
+    pid: u32,
+    provider: Provider,
+    stopped: bool,
+}
+
+lazy_static! {
+    static ref RUNNING: Mutex<HashMap<String, Run>> = Mutex::new(HashMap::new());
+}
+
+fn is_running(id: &str) -> bool {
+    RUNNING.lock().map(|r| r.contains_key(id)).unwrap_or(false)
+}
+
+/// Kill the CLI and everything it started (npm installs run it behind a `.cmd` wrapper).
+pub(crate) fn kill_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill").arg(pid.to_string()).output();
+    }
+}
+
+pub fn stop_all() {
+    if let Ok(mut running) = RUNNING.lock() {
+        for run in running.values_mut() {
+            run.stopped = true;
+            kill_tree(run.pid);
+        }
+    }
+}
+
+// ─── finding and checking the CLIs ────────────────────────────────────────────
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub(crate) fn find_binary(app: &AppHandle, name: &str) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    // Installers add these to PATH, but an app that was already running does not see that yet.
+    if let Ok(home) = app.path().home_dir() {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join("AppData").join("Local").join("agy").join("bin"));
+        dirs.push(home.join("AppData").join("Roaming").join("npm"));
+    }
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{}.exe", name), format!("{}.cmd", name)]
+    } else {
+        vec![name.to_string()]
+    };
+    dirs.iter()
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())
+}
+
+pub(crate) fn command(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.stdin(Stdio::null()).kill_on_drop(true);
+    cmd
+}
+
+/// Run a short CLI query; `None` if it fails or hangs. A hung query is killed together with
+/// everything it started, so it cannot linger and keep sockets or files open.
+pub(crate) async fn query(path: &Path, args: &[&str]) -> Option<String> {
+    let mut child = command(path)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let pid = child.id().unwrap_or(0);
+    let mut stdout = child.stdout.take()?;
+    let read = async {
+        let mut text = Vec::new();
+        stdout.read_to_end(&mut text).await.ok()?;
+        let status = child.wait().await.ok()?;
+        status.success().then(|| String::from_utf8_lossy(&text).into_owned())
+    };
+    match tokio::time::timeout(Duration::from_secs(25), read).await {
+        Ok(result) => result,
+        Err(_) => {
+            kill_tree(pid);
+            None
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModelInfo {
+    /// Empty means "whatever the CLI uses by default".
+    pub id: String,
+    pub label: String,
+    /// Effort levels this model accepts.
+    pub efforts: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProviderInfo {
+    pub id: String,
+    pub installed: bool,
+    pub signed_in: bool,
+    pub account: Option<String>,
+    pub models: Vec<ModelInfo>,
+}
+
+const EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+
+fn model(id: &str, label: &str, efforts: &[&str]) -> ModelInfo {
+    ModelInfo { id: id.into(), label: label.into(), efforts: efforts.iter().map(|e| e.to_string()).collect() }
+}
+
+/// agy lists one line per model *and* effort (`gemini-4-neon-high<TAB>Gemini 4 Neon (High)`).
+/// Fold those into one model with a list of efforts.
+fn parse_agy_models(output: &str) -> Vec<ModelInfo> {
+    let mut models: Vec<ModelInfo> = Vec::new();
+    for (id, label) in output.lines().filter_map(|line| line.split_once('\t')) {
+        let (id, label) = (id.trim(), label.trim());
+        let split = id
+            .rsplit_once('-')
+            .filter(|(_, effort)| EFFORTS.contains(effort) && label.ends_with(')'));
+        let (base, name, effort) = match split {
+            Some((base, effort)) => (base, label.rsplit_once(" (").map_or(label, |(n, _)| n), Some(effort)),
+            None => (id, label, None),
+        };
+        let index = match models.iter().position(|m| m.id == base) {
+            Some(i) => i,
+            None => {
+                models.push(model(base, name, &[]));
+                models.len() - 1
+            }
+        };
+        if let Some(effort) = effort {
+            models[index].efforts.push(effort.into());
+        }
+    }
+    for m in &mut models {
+        m.efforts.sort_by_key(|e| EFFORTS.iter().position(|x| x == e));
+    }
+    models
+}
+
+async fn provider_info(app: &AppHandle, provider: Provider) -> ProviderInfo {
+    let mut info = ProviderInfo {
+        id: provider.id().into(),
+        installed: false,
+        signed_in: false,
+        account: None,
+        models: Vec::new(),
+    };
+    let Some(path) = find_binary(app, provider.id()) else {
+        return info;
+    };
+    info.installed = true;
+    match provider {
+        Provider::Claude => {
+            let status: Value = query(&path, &["auth", "status"])
+                .await
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            info.signed_in = status["loggedIn"].as_bool().unwrap_or(false);
+            info.account = status["email"].as_str().map(String::from);
+            let efforts = &EFFORTS[1..];
+            info.models = vec![
+                model("", "Bawaan", efforts),
+                model("fable", "Fable", efforts),
+                model("opus", "Opus", efforts),
+                model("sonnet", "Sonnet", efforts),
+                model("haiku", "Haiku", efforts),
+            ];
+        }
+        Provider::Codex => {
+            info.signed_in = query(&path, &["login", "status"]).await.is_some();
+            info.models = vec![model("", "Bawaan", &EFFORTS[1..5])];
+        }
+        Provider::Agy => {
+            // `agy` has no status command; listing models only works when signed in.
+            // The first call after a cold start is sometimes refused, which looked like being signed out.
+            let mut found = Vec::new();
+            for attempt in 0..3 {
+                found = query(&path, &["models"]).await.map(|s| parse_agy_models(&s)).unwrap_or_default();
+                if !found.is_empty() {
+                    break;
+                }
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                }
+            }
+            info.signed_in = !found.is_empty();
+            info.models = std::iter::once(model("", "Bawaan", &[])).chain(found).collect();
+        }
+    }
+    info
+}
+
+#[tauri::command]
+pub async fn agent_providers(app: AppHandle) -> Result<Vec<ProviderInfo>, String> {
+    let (claude, codex, agy) = tokio::join!(
+        provider_info(&app, Provider::Claude),
+        provider_info(&app, Provider::Codex),
+        provider_info(&app, Provider::Agy),
+    );
+    Ok(vec![claude, codex, agy])
+}
+
+/// Opens a terminal running the CLI's own sign-in, so Kivo never sees the user's password.
+#[tauri::command]
+pub fn agent_login(app: AppHandle, provider: String) -> Result<(), String> {
+    let provider = Provider::parse(&provider)?;
+    let path = find_binary(&app, provider.id()).ok_or("Aplikasi CLI belum terpasang")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        std::process::Command::new("cmd")
+            .arg("/K")
+            .arg(&path)
+            .args(provider.login_args())
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .map_err(|e| format!("Gagal membuka jendela masuk: {}", e))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!(
+            "Buka terminal lalu jalankan: {} {}",
+            path.display(),
+            provider.login_args().join(" ")
+        ))
+    }
+}
+
+// ─── chat history commands ────────────────────────────────────────────────────
+
+#[tauri::command]
+pub fn agent_list_sessions(app: AppHandle, owner: String) -> Result<Vec<SessionSummary>, String> {
+    let entries = std::fs::read_dir(ai_dir(&app, "sessions")?).map_err(|e| e.to_string())?;
+    let mut list: Vec<SessionSummary> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| read_session(&p).ok())
+        .filter(|s| s.owner == owner)
+        .map(|s| SessionSummary {
+            running: is_running(&s.id),
+            preview: preview(&s.messages),
+            id: s.id,
+            provider: s.provider,
+            title: s.title,
+            updated_at: s.updated_at,
+        })
+        .collect();
+    list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn agent_get_session(app: AppHandle, id: String) -> Result<Session, String> {
+    let mut session = read_session(&session_path(&app, &id)?)?;
+    session.running = is_running(&id);
+    Ok(session)
+}
+
+#[tauri::command]
+pub fn agent_rename_session(app: AppHandle, id: String, title: String) -> Result<(), String> {
+    if is_running(&id) {
+        return Err("Tunggu jawaban selesai dulu".into());
+    }
+    let mut session = read_session(&session_path(&app, &id)?)?;
+    session.title = title.trim().chars().take(80).collect();
+    save_session(&app, &session)
+}
+
+#[tauri::command]
+pub fn agent_delete_session(app: AppHandle, id: String) -> Result<(), String> {
+    if is_running(&id) {
+        return Err("Hentikan jawaban dulu sebelum menghapus".into());
+    }
+    std::fs::remove_file(session_path(&app, &id)?).map_err(|e| e.to_string())?;
+    agent_images::remove_all(&app, &id);
+    agent_files::remove_all(&app, &id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn agent_stop(id: String) -> Result<(), String> {
+    let mut running = RUNNING.lock().map_err(|e| e.to_string())?;
+    if let Some(run) = running.get_mut(&id) {
+        run.stopped = true;
+        kill_tree(run.pid);
+    }
+    Ok(())
+}
+
+// ─── sending a message ────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendRequest {
+    pub session_id: Option<String>,
+    /// The signed-in user's session token; decides who is asking and what they may do.
+    pub token: String,
+    pub provider: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    pub mode: String,
+    pub web: bool,
+    /// Store tools the user switched off.
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
+    /// Summarize first once the conversation reaches this many tokens. 0 turns it off.
+    #[serde(default)]
+    pub compact_at: u64,
+    /// Only summarize this chat; the prompt is ignored.
+    #[serde(default)]
+    pub compact: bool,
+    /// Pictures attached to this message.
+    #[serde(default)]
+    pub images: Vec<ImageIn>,
+    /// Other files attached to this message.
+    #[serde(default)]
+    pub files: Vec<FileIn>,
+}
+
+impl SendRequest {
+    fn full(&self) -> bool {
+        self.mode == "full"
+    }
+
+    fn writes(&self) -> bool {
+        matches!(self.mode.as_str(), "store" | "full")
+    }
+
+    /// Only plain tool names: they end up inside command-line arguments.
+    fn blocked_tools(&self) -> Vec<&str> {
+        self.disabled_tools
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            .collect()
+    }
+}
+
+fn instructions(branch_id: &str, mode: &str) -> String {
+    // One line, no quotes: it is passed as a command-line argument, sometimes through a .cmd file.
+    let branch: String = branch_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+    let mut text = format!(
+        "You are Kivo AI, the assistant inside Kivo, a point-of-sale and inventory app for Indonesian shops. \
+         Use the kivo MCP tools for anything about this store. The active branch_id is {}. Money is in Rupiah. \
+         Reply in the language the user writes in, and keep it short and clear for a shop owner, not a programmer. \
+         Before changing store data, say what will change and wait for the user to agree. \
+         If tools that change data are missing or refused, tell the user to pick a mode that allows changes below the message box.",
+        branch
+    );
+    if mode == "plan" {
+        text.push_str(" You are in plan mode: look things up and propose a step by step plan, but change nothing.");
+    }
+    text
+}
+
+/// CLIs treat a message starting with a slash as a command, so nothing may be put in front of it.
+fn with_instructions(req: &SendRequest, session: &Session, branch_id: &str) -> String {
+    if req.prompt.starts_with('/') {
+        return req.prompt.clone();
+    }
+    match (&session.cli_id, req.mode.as_str()) {
+        (None, mode) if !session.summary.is_empty() => format!(
+            "{}\n\nThis chat continues an earlier conversation. Summary of it:\n{}\n\n---\n{}",
+            instructions(branch_id, mode),
+            session.summary,
+            req.prompt
+        ),
+        (None, mode) => format!("{}\n\n{}", instructions(branch_id, mode), req.prompt),
+        (Some(_), "plan") => format!("{}\n\n(Plan only, change nothing.)", req.prompt),
+        _ => req.prompt.clone(),
+    }
+}
+
+struct Launch {
+    cmd: Command,
+    stdin: Option<String>,
+    /// File holding the MCP token, removed when the run ends.
+    secret_file: Option<PathBuf>,
+}
+
+fn claude_launch(
+    app: &AppHandle,
+    path: &Path,
+    req: &SendRequest,
+    session: &Session,
+    mcp: &(String, String),
+    branch_id: &str,
+    images: &[agent_images::Saved],
+    files: &[agent_files::Saved],
+) -> Result<Launch, String> {
+    let config = ai_dir(app, "tmp")?.join(format!("mcp-{}.json", session.id));
+    let body = json!({ "mcpServers": { "kivo": {
+        "type": "http",
+        "url": mcp.0,
+        "headers": { "Authorization": format!("Bearer {}", mcp.1) }
+    }}});
+    std::fs::write(&config, body.to_string()).map_err(|e| e.to_string())?;
+
+    let mut cmd = command(path);
+    cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+        .arg("--mcp-config")
+        .arg(&config);
+    let mut blocked: Vec<String> = req.blocked_tools().iter().map(|t| format!("mcp__kivo__{}", t)).collect();
+    if req.full() {
+        // Everything the user's own Claude Code can do, skills and MCP servers included.
+        cmd.args(["--permission-mode", "bypassPermissions"])
+            .args(["--append-system-prompt", &instructions(branch_id, &req.mode)]);
+        if !req.web {
+            blocked.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
+        }
+    } else {
+        let mut tools: Vec<&str> = Vec::new();
+        let mut allowed = vec!["mcp__kivo".to_string()];
+        if req.web {
+            tools.extend(["WebSearch", "WebFetch"]);
+            allowed.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
+        }
+        // Attached files can be opened, and only the folder they were saved in.
+        if let Some(folder) = files.first().and_then(|f| f.path.parent()) {
+            tools.push("Read");
+            allowed.push(format!("Read(//{}/**)", folder.to_string_lossy().replace('\\', "/").replace(':', "")));
+        }
+        cmd.args(["--tools", &tools.join(",")])
+            .args(["--allowedTools", &allowed.join(",")])
+            .args(["--permission-mode", "dontAsk"])
+            // Ignore the user's personal hooks, settings and other MCP servers.
+            .args(["--setting-sources", ""])
+            .arg("--strict-mcp-config")
+            .args(["--system-prompt", &instructions(branch_id, &req.mode)]);
+    }
+    if !blocked.is_empty() {
+        cmd.args(["--disallowedTools", &blocked.join(",")]);
+    }
+    if !req.model.is_empty() {
+        cmd.args(["--model", &req.model]);
+    }
+    if !req.effort.is_empty() {
+        cmd.args(["--effort", &req.effort]);
+    }
+    if let Some(id) = &session.cli_id {
+        cmd.args(["--resume", id]);
+    }
+    // Pictures only travel as structured messages, so a message with pictures is sent that way.
+    let stdin = if images.is_empty() {
+        req.prompt.clone()
+    } else {
+        cmd.args(["--input-format", "stream-json"]);
+        let mut content = vec![json!({ "type": "text", "text": req.prompt })];
+        content.extend(images.iter().map(|i| {
+            json!({ "type": "image", "source": { "type": "base64", "media_type": i.mime, "data": i.data } })
+        }));
+        format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": content } }))
+    };
+    Ok(Launch { cmd, stdin: Some(stdin), secret_file: Some(config) })
+}
+
+fn codex_launch(
+    path: &Path,
+    req: &SendRequest,
+    session: &Session,
+    mcp: &(String, String),
+    branch_id: &str,
+    images: &[agent_images::Saved],
+) -> Launch {
+    let mut cmd = command(path);
+    cmd.args(["exec", "--json", "--skip-git-repo-check"]);
+    for image in images {
+        // The `=` form keeps the option from swallowing the prompt that follows.
+        cmd.arg(format!("--image={}", image.path.display()));
+    }
+    if req.full() {
+        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+    } else {
+        cmd.args(["--ignore-user-config", "--sandbox", "read-only"])
+            .args(["-c", "features.shell_tool=false"]);
+    }
+    cmd.args(["-c", if req.web { "web_search=live" } else { "web_search=disabled" }])
+        .args(["-c", &format!("mcp_servers.kivo.url={}", mcp.0)])
+        .args(["-c", "mcp_servers.kivo.bearer_token_env_var=KIVO_MCP_TOKEN"])
+        .args(["-c", "mcp_servers.kivo.default_tools_approval_mode=approve"])
+        .env("KIVO_MCP_TOKEN", &mcp.1);
+    let blocked = req.blocked_tools();
+    if !blocked.is_empty() {
+        let list = blocked.iter().map(|t| format!("'{}'", t)).collect::<Vec<_>>().join(",");
+        cmd.args(["-c", &format!("mcp_servers.kivo.disabled_tools=[{}]", list)]);
+    }
+    if !req.model.is_empty() {
+        cmd.args(["-m", &req.model]);
+    }
+    if !req.effort.is_empty() {
+        cmd.args(["-c", &format!("model_reasoning_effort={}", req.effort)]);
+    }
+    let prompt = with_instructions(req, session, branch_id);
+    if let Some(id) = &session.cli_id {
+        cmd.args(["resume", id]);
+    }
+    cmd.arg("-");
+    Launch { cmd, stdin: Some(prompt), secret_file: None }
+}
+
+/// MCP servers the user set up for their own agy use. Kivo blocks all of them.
+fn other_agy_servers(app: &AppHandle) -> Vec<String> {
+    let Ok(home) = app.path().home_dir() else {
+        return Vec::new();
+    };
+    let config = home.join(".gemini").join("config");
+    let mut files = vec![config.join("mcp_config.json")];
+    if let Ok(plugins) = std::fs::read_dir(config.join("plugins")) {
+        files.extend(plugins.filter_map(|p| p.ok()).map(|p| p.path().join("mcp_config.json")));
+    }
+    files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter_map(|v| v["mcpServers"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()))
+        .flatten()
+        .filter(|name| name != "kivo")
+        .collect()
+}
+
+fn agy_permissions(web: bool, full: bool, other_servers: &[String], blocked_tools: &[&str], read_dirs: &[String]) -> Value {
+    let mut allow = vec!["mcp(kivo/*)".to_string()];
+    // Only the folders of this message's attachments; reading anything else stays denied below.
+    for dir in read_dirs {
+        allow.push(format!("read_file({}/*)", dir));
+    }
+    let mut deny: Vec<String> = blocked_tools.iter().map(|t| format!("mcp(kivo/{})", t)).collect();
+    if !full {
+        deny.extend(["command(*)", "write_file(*)", "read_file(*)", "execute_url(*)"].map(String::from));
+        deny.extend(other_servers.iter().map(|s| format!("mcp({}/*)", s)));
+    }
+    if web {
+        allow.push("read_url(*)".into());
+    } else {
+        deny.push("read_url(*)".into());
+    }
+    json!({ "permissions": { "allow": allow, "deny": deny } })
+}
+
+/// agy only reads MCP servers from its global config, so the Kivo entry is (re)written there.
+async fn set_agy_server(path: &Path, mcp: &(String, String)) -> Result<(), String> {
+    let header = format!("Authorization: Bearer {}", mcp.1);
+    query(path, &["mcp", "add", "--header", &header, "kivo", &mcp.0])
+        .await
+        .map(|_| ())
+        .ok_or_else(|| "Gagal menghubungkan Antigravity ke data Kivo".to_string())
+}
+
+async fn agy_launch(
+    app: &AppHandle,
+    path: &Path,
+    req: &SendRequest,
+    session: &Session,
+    mcp: &(String, String),
+    branch_id: &str,
+    images: &[agent_images::Saved],
+    files: &[agent_files::Saved],
+) -> Result<Launch, String> {
+    set_agy_server(path, mcp).await?;
+    let mut prompt = with_instructions(req, session, branch_id);
+    let mut read_dirs: Vec<String> = Vec::new();
+    let mut add_dir = |dir: Option<&Path>| {
+        if let Some(d) = dir.map(|d| d.to_string_lossy().replace('\\', "/")) {
+            if !read_dirs.contains(&d) {
+                read_dirs.push(d);
+            }
+        }
+    };
+    add_dir(images.first().and_then(|i| i.path.parent()));
+    add_dir(files.first().and_then(|f| f.path.parent()));
+    // agy takes the message on the command line, which Windows caps near 32k characters: a long one goes in a file.
+    if prompt.chars().count() > LONG_PROMPT {
+        let folder = agent_files::dir(app, &session.id)?;
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let long = folder.join(format!("message-{}.txt", Uuid::new_v4().simple()));
+        std::fs::write(&long, &prompt).map_err(|e| e.to_string())?;
+        prompt = format!(
+            "The user's whole message, with your instructions, is too long to pass here. Open this file, read all of it, and answer it: {}",
+            long.to_string_lossy().replace('\\', "/")
+        );
+        add_dir(Some(&folder));
+    }
+    if !images.is_empty() {
+        let list: Vec<String> = images.iter().map(|i| i.path.to_string_lossy().replace('\\', "/")).collect();
+        prompt.push_str(&format!("\n\n(The user attached picture files. Open and look at them: {})", list.join(", ")));
+    }
+    if !req.web {
+        prompt.push_str("\n\n(Do not use the internet for this reply.)");
+    }
+    let permissions =
+        agy_permissions(req.web, req.full(), &other_agy_servers(app), &req.blocked_tools(), &read_dirs);
+    let mut cmd = command(path);
+    cmd.arg(format!("--print={}", prompt))
+        .args(["--output-format", "stream-json"])
+        .args(["--settings", &permissions.to_string()]);
+    if req.full() {
+        cmd.arg("--dangerously-skip-permissions");
+    }
+    if !req.model.is_empty() {
+        // agy spells the effort as part of the model name.
+        let name = if req.effort.is_empty() { req.model.clone() } else { format!("{}-{}", req.model, req.effort) };
+        cmd.args(["--model", &name]);
+    }
+    if let Some(id) = &session.cli_id {
+        cmd.args(["--conversation", id]);
+    }
+    Ok(Launch { cmd, stdin: None, secret_file: None })
+}
+
+#[tauri::command]
+pub async fn agent_send(
+    app: AppHandle,
+    mut request: SendRequest,
+    state: State<'_, crate::AppState>,
+) -> Result<Session, String> {
+    let provider = Provider::parse(&request.provider)?;
+    if request.compact {
+        request.prompt = COMPACT_PROMPT.into();
+        request.images.clear();
+        request.files.clear();
+    } else if request.prompt.trim().is_empty() && (!request.images.is_empty() || !request.files.is_empty()) {
+        request.prompt = "Perhatikan lampiran yang saya kirim.".into();
+    }
+    let user = super::auth::get_current_user(request.token.clone(), state.clone()).await?;
+    if !agent_policy::MODES.contains(&request.mode.as_str()) {
+        return Err("Mode izin tidak dikenal".into());
+    }
+    let limits = agent_policy::resolve(&agent_policy::load(&state).await?, &user.id, &user.role);
+    agent_policy::permit(&limits, provider.id(), &request.model, &request.effort, &request.mode)?;
+    let prompt = request.prompt.trim();
+    if prompt.is_empty() {
+        return Err("Pesan masih kosong".into());
+    }
+    let path = find_binary(&app, provider.id()).ok_or("Aplikasi CLI belum terpasang")?;
+    let now = chrono::Utc::now().to_rfc3339();
+
+    let mut session = match &request.session_id {
+        Some(id) => read_session(&session_path(&app, id)?)?,
+        None => Session {
+            id: Uuid::new_v4().to_string(),
+            owner: user.id.clone(),
+            provider: provider.id().into(),
+            title: prompt.lines().next().unwrap_or("Chat baru").chars().take(60).collect(),
+            cli_id: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            messages: Vec::new(),
+            running: false,
+            model: String::new(),
+            effort: String::new(),
+            mode: String::new(),
+            commands: Vec::new(),
+            context_tokens: 0,
+            summary: String::new(),
+            usage_seen: false,
+        },
+    };
+    if request.compact && session.cli_id.is_none() {
+        return Err("Belum ada percakapan yang perlu diringkas".into());
+    }
+    if session.owner != user.id {
+        return Err("Chat ini milik pengguna lain".into());
+    }
+    if session.provider != provider.id() {
+        return Err("Chat ini dibuat dengan asisten lain. Mulai chat baru.".into());
+    }
+
+    session.model = request.model.clone();
+    session.effort = request.effort.clone();
+    session.mode = request.mode.clone();
+
+    let mcp = super::mcp::agent_access(request.writes())
+        .await
+        .ok_or("Server MCP Kivo mati. Nyalakan di Pengaturan → MCP Server.")?;
+
+    // Reserve the slot before any await so a double click cannot start two runs.
+    {
+        let mut running = RUNNING.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(&session.id) {
+            return Err("Chat ini masih menjawab".into());
+        }
+        // Runs share agy's one global MCP entry, so their access levels must not overlap.
+        if provider == Provider::Agy && running.values().any(|r| r.provider == Provider::Agy) {
+            return Err("Tunggu jawaban Antigravity di chat lain selesai".into());
+        }
+        running.insert(session.id.clone(), Run { pid: 0, provider, stopped: false });
+    }
+
+    let branch_id = user.branch_id.clone().unwrap_or_else(|| "branch_001".into());
+    // A long conversation is summarized first and continued in a fresh one, whichever CLI it runs on.
+    let summarize_first = request.compact_at > 0
+        && !request.compact
+        && session.cli_id.is_some()
+        && session.context_tokens >= request.compact_at
+        && !request.prompt.trim_start().starts_with('/');
+    let started = if summarize_first {
+        let mut summarize = request.clone();
+        summarize.compact = true;
+        summarize.prompt = COMPACT_PROMPT.into();
+        start(&app, provider, &path, &summarize, &mut session, &mcp, &branch_id, now, Some(request)).await
+    } else {
+        start(&app, provider, &path, &request, &mut session, &mcp, &branch_id, now, None).await
+    };
+    match started {
+        Ok(()) => Ok(session),
+        Err(e) => {
+            if let Ok(mut running) = RUNNING.lock() {
+                running.remove(&session.id);
+            }
+            Err(e)
+        }
+    }
+}
+
+fn start_boxed<'a>(
+    app: &'a AppHandle,
+    provider: Provider,
+    path: &'a Path,
+    request: &'a SendRequest,
+    session: &'a mut Session,
+    mcp: &'a (String, String),
+    branch_id: &'a str,
+    now: String,
+    then: Option<SendRequest>,
+) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+    Box::pin(start(app, provider, path, request, session, mcp, branch_id, now, then))
+}
+
+/// Runs one turn. `then` is sent right after it finishes (used to continue after a summary).
+async fn start(
+    app: &AppHandle,
+    provider: Provider,
+    path: &Path,
+    request: &SendRequest,
+    session: &mut Session,
+    mcp: &(String, String),
+    branch_id: &str,
+    now: String,
+    then: Option<SendRequest>,
+) -> Result<(), String> {
+    let compacting = request.compact;
+    let context_before = session.context_tokens;
+    let images = agent_images::save(app, &session.id, &request.images)?;
+    let files = agent_files::save(app, &session.id, &request.files)?;
+    // The assistant learns about the files from a note on its copy of the message; the chat shows only what was typed.
+    let mut sent = request.clone();
+    sent.prompt = format!("{}{}", request.prompt, agent_files::note(&files, provider == Provider::Codex));
+    let request = &sent;
+    let mut launch = match provider {
+        Provider::Claude => claude_launch(app, path, request, session, mcp, branch_id, &images, &files)?,
+        Provider::Codex => codex_launch(path, request, session, mcp, branch_id, &images),
+        Provider::Agy => agy_launch(app, path, request, session, mcp, branch_id, &images, &files).await?,
+    };
+    launch
+        .cmd
+        .current_dir(ai_dir(app, "workspace")?)
+        .stdin(if launch.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = launch.cmd.spawn().map_err(|e| format!("Gagal menjalankan {}: {}", provider.id(), e))?;
+
+    if let Ok(mut running) = RUNNING.lock() {
+        if let Some(run) = running.get_mut(&session.id) {
+            run.pid = child.id().unwrap_or(0);
+        }
+    }
+
+    if let (Some(text), Some(mut stdin)) = (launch.stdin.take(), child.stdin.take()) {
+        tauri::async_runtime::spawn(async move {
+            let _ = stdin.write_all(text.as_bytes()).await;
+        });
+    }
+
+    session.updated_at = now;
+    session.running = true;
+    if !compacting {
+        let mut parts = vec![Part::Text { text: request.prompt.trim().into() }];
+        parts.extend(images.iter().map(|i| Part::Image { name: i.name.clone(), file: i.file.clone() }));
+        parts.extend(files.iter().map(|f| Part::File { name: f.name.clone(), file: f.file.clone() }));
+        session.messages.push(Message {
+            role: "user".into(),
+            parts,
+            compact: false,
+            at: chrono::Utc::now().to_rfc3339(),
+        });
+    }
+    session.messages.push(Message {
+        role: "assistant".into(),
+        parts: Vec::new(),
+        compact: compacting,
+        at: chrono::Utc::now().to_rfc3339(),
+    });
+    if let Err(e) = save_session(app, session) {
+        kill_tree(child.id().unwrap_or(0));
+        return Err(e);
+    }
+
+    let app = app.clone();
+    let mut live = session.clone();
+    let secret_file = launch.secret_file;
+    let agy_restore = (provider == Provider::Agy).then(|| path.to_path_buf());
+    let (path, mcp, branch_id) = (path.to_path_buf(), mcp.clone(), branch_id.to_string());
+    let prompt_chars = request.prompt.chars().count();
+
+    tauri::async_runtime::spawn(async move {
+        let stderr = child.stderr.take();
+        let errors = tauri::async_runtime::spawn(async move {
+            let mut text = Vec::new();
+            if let Some(mut s) = stderr {
+                let _ = s.read_to_end(&mut text).await;
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        });
+
+        if let Some(stdout) = child.stdout.take() {
+            let mut lines = BufReader::new(stdout).lines();
+            let mut last_emit = Instant::now();
+            let mut last_save = Instant::now();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+                apply_event(provider, &mut live, &event);
+                if last_emit.elapsed() >= Duration::from_millis(80) {
+                    let _ = app.emit(EVENT, &live);
+                    last_emit = Instant::now();
+                }
+                if last_save.elapsed() >= Duration::from_secs(1) {
+                    let _ = save_session(&app, &live);
+                    last_save = Instant::now();
+                }
+            }
+        }
+
+        let ok = child.wait().await.map(|s| s.success()).unwrap_or(false);
+        let stderr_text = errors.await.unwrap_or_default();
+        let stopped = RUNNING
+            .lock()
+            .ok()
+            .and_then(|r| r.get(&live.id).map(|run| run.stopped))
+            .unwrap_or(false);
+        finish(&mut live, ok, stopped, &stderr_text);
+        if compacting {
+            if ok && !stopped {
+                summarize_into_session(&mut live, context_before);
+            }
+        } else {
+            estimate_context(&mut live, prompt_chars);
+            if live.cli_id.is_some() {
+                live.summary.clear(); // the CLI has it now
+            }
+        }
+        if provider == Provider::Claude {
+            if let Ok(dir) = ai_dir(&app, "state") {
+                agent_usage::save_claude(&dir);
+            }
+        }
+        live.updated_at = chrono::Utc::now().to_rfc3339();
+        if let Err(e) = save_session(&app, &live) {
+            eprintln!("⚠️ [AI] Could not save chat: {}", e);
+        }
+        if let Some(file) = secret_file {
+            let _ = std::fs::remove_file(file);
+        }
+        // The summary is in: go on with the message the user actually wrote. The slot stays reserved.
+        if let (Some(next), false) = (then, stopped) {
+            let _ = app.emit(EVENT, &live);
+            match start_boxed(&app, provider, &path, &next, &mut live, &mcp, &branch_id, chrono::Utc::now().to_rfc3339(), None).await {
+                Ok(()) => return,
+                Err(e) => {
+                    if let Some(parts) = reply(&mut live) {
+                        push_error(parts, &e);
+                    }
+                    live.running = false;
+                    let _ = save_session(&app, &live);
+                }
+            }
+        }
+        // Leave only read-only access behind in agy's config.
+        if let Some(path) = agy_restore {
+            if let Some(read_only) = super::mcp::agent_access(false).await {
+                let _ = set_agy_server(&path, &read_only).await;
+            }
+        }
+        if let Ok(mut running) = RUNNING.lock() {
+            running.remove(&live.id);
+        }
+        let _ = app.emit(EVENT, &live);
+    });
+    Ok(())
+}
+
+// ─── reading each CLI's JSON stream ───────────────────────────────────────────
+
+fn reply(session: &mut Session) -> Option<&mut Vec<Part>> {
+    session.messages.last_mut().filter(|m| m.role == "assistant").map(|m| &mut m.parts)
+}
+
+fn push_text(parts: &mut Vec<Part>, delta: &str) {
+    match parts.last_mut() {
+        Some(Part::Text { text }) => text.push_str(delta),
+        _ => parts.push(Part::Text { text: delta.into() }),
+    }
+}
+
+fn push_error(parts: &mut Vec<Part>, message: &str) {
+    parts.push(Part::Error { text: message.trim().chars().take(600).collect() });
+}
+
+/// Short human hint for a tool call, e.g. the search query.
+fn describe(input: &Value) -> String {
+    let named = ["query", "url", "Url", "search", "name"]
+        .iter()
+        .find_map(|k| input[*k].as_str());
+    let text = match (named, input.as_object()) {
+        (Some(s), _) => s.to_string(),
+        (None, Some(map)) if !map.is_empty() => input.to_string(),
+        _ => String::new(),
+    };
+    text.chars().take(120).collect()
+}
+
+/// Add a tool call, or update it if this id is already there.
+fn upsert_tool(parts: &mut Vec<Part>, tool_id: &str, tool_name: &str, tool_detail: String, tool_status: &str) {
+    for part in parts.iter_mut() {
+        if let Part::Tool { id, detail, status, .. } = part {
+            if id == tool_id {
+                if !tool_detail.is_empty() {
+                    *detail = tool_detail;
+                }
+                *status = tool_status.into();
+                return;
+            }
+        }
+    }
+    parts.push(Part::Tool {
+        id: tool_id.into(),
+        name: tool_name.into(),
+        detail: tool_detail,
+        status: tool_status.into(),
+    });
+}
+
+fn apply_event(provider: Provider, session: &mut Session, event: &Value) {
+    match provider {
+        Provider::Claude => apply_claude(session, event),
+        Provider::Codex => apply_codex(session, event),
+        Provider::Agy => apply_agy(session, event),
+    }
+}
+
+fn apply_claude(session: &mut Session, event: &Value) {
+    agent_usage::note_claude(event);
+    // Output from sub-agents is not part of the visible answer.
+    if !event["parent_tool_use_id"].is_null() {
+        return;
+    }
+    if let Some(id) = event["session_id"].as_str() {
+        session.cli_id = Some(id.into());
+    }
+    if let Some(commands) = event["slash_commands"].as_array() {
+        session.commands = commands.iter().filter_map(|c| c.as_str().map(String::from)).collect();
+    }
+    if event["type"] == "assistant" {
+        let usage = &event["message"]["usage"];
+        let total: u64 = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
+            .iter()
+            .filter_map(|k| usage[*k].as_u64())
+            .sum();
+        note_usage(session, total);
+    }
+    let Some(parts) = reply(session) else { return };
+    let blocks = || event["message"]["content"].as_array().into_iter().flatten();
+    match event["type"].as_str() {
+        Some("stream_event") => {
+            let inner = &event["event"];
+            let block = &inner["content_block"];
+            match inner["type"].as_str() {
+                Some("content_block_start") if block["type"] == "tool_use" => {
+                    let id = block["id"].as_str().unwrap_or_default();
+                    let name = block["name"].as_str().unwrap_or_default();
+                    upsert_tool(parts, id, name, String::new(), "running");
+                }
+                Some("content_block_start") if block["type"] == "text" => {
+                    if matches!(parts.last(), Some(Part::Text { .. })) {
+                        push_text(parts, "\n\n");
+                    }
+                }
+                Some("content_block_delta") => {
+                    if let Some(text) = inner["delta"]["text"].as_str() {
+                        push_text(parts, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some("assistant") => {
+            for b in blocks().filter(|b| b["type"] == "tool_use") {
+                let id = b["id"].as_str().unwrap_or_default();
+                let name = b["name"].as_str().unwrap_or_default();
+                upsert_tool(parts, id, name, describe(&b["input"]), "running");
+            }
+        }
+        Some("user") => {
+            for b in blocks().filter(|b| b["type"] == "tool_result") {
+                let id = b["tool_use_id"].as_str().unwrap_or_default();
+                let status = if b["is_error"] == true { "error" } else { "done" };
+                upsert_tool(parts, id, "", String::new(), status);
+            }
+        }
+        Some("result") if event["is_error"] == true => {
+            let message = event["result"]
+                .as_str()
+                .or_else(|| event["errors"][0].as_str())
+                .or_else(|| event["subtype"].as_str())
+                .unwrap_or("Gagal menjawab");
+            push_error(parts, message);
+        }
+        _ => {}
+    }
+}
+
+fn apply_agy(session: &mut Session, event: &Value) {
+    if let Some(id) = event["conversation_id"]
+        .as_str()
+        .or_else(|| event["result"]["conversation_id"].as_str())
+    {
+        session.cli_id = Some(id.into());
+    }
+    if event["event"] == "result" {
+        let usage = &event["result"]["usage"];
+        note_usage(session, usage["input_tokens"].as_u64().unwrap_or(0) + usage["output_tokens"].as_u64().unwrap_or(0));
+    }
+    let Some(parts) = reply(session) else { return };
+    match event["event"].as_str() {
+        Some("step_update") => {
+            let step = &event["step_update"];
+            if step["step_type"] == "agent_response" {
+                if let Some(text) = step["text_delta"].as_str() {
+                    push_text(parts, text);
+                }
+            } else if step["step_type"] == "tool" {
+                let id = format!("step-{}", step["step_index"]);
+                let info = &step["tool_info"]["parameters"];
+                let (name, detail) = if step["tool_name"] == "call_mcp_tool" {
+                    let name = format!(
+                        "mcp__{}__{}",
+                        info["ServerName"].as_str().unwrap_or_default(),
+                        info["ToolName"].as_str().unwrap_or_default()
+                    );
+                    (name, describe(&info["Arguments"]))
+                } else {
+                    (step["tool_name"].as_str().unwrap_or_default().to_string(), describe(info))
+                };
+                let status = match step["state"].as_str() {
+                    Some("DONE") => "done",
+                    Some("ERROR") => "error",
+                    _ => "running",
+                };
+                upsert_tool(parts, &id, &name, detail, status);
+            }
+        }
+        Some("result") if event["result"]["status"] != "SUCCESS" => {
+            let result = &event["result"];
+            let message = result["error"]
+                .as_str()
+                .or_else(|| result["error"]["message"].as_str())
+                .or_else(|| result["response"].as_str())
+                .unwrap_or("Gagal menjawab");
+            push_error(parts, message);
+        }
+        _ => {}
+    }
+}
+
+fn apply_codex(session: &mut Session, event: &Value) {
+    if let Some(id) = event["thread_id"].as_str() {
+        session.cli_id = Some(id.into());
+    }
+    if event["type"] == "turn.completed" {
+        let usage = &event["usage"];
+        note_usage(session, usage["input_tokens"].as_u64().unwrap_or(0) + usage["output_tokens"].as_u64().unwrap_or(0));
+    }
+    let Some(parts) = reply(session) else { return };
+    match event["type"].as_str() {
+        Some(kind @ ("item.started" | "item.updated" | "item.completed")) => {
+            let item = &event["item"];
+            let id = item["id"].as_str().unwrap_or_default();
+            let status = match (kind, item["status"].as_str()) {
+                (_, Some("failed")) => "error",
+                ("item.completed", _) => "done",
+                _ => "running",
+            };
+            match item["type"].as_str() {
+                Some("agent_message") if kind == "item.completed" => {
+                    if matches!(parts.last(), Some(Part::Text { .. })) {
+                        push_text(parts, "\n\n");
+                    }
+                    push_text(parts, item["text"].as_str().unwrap_or_default());
+                }
+                Some("mcp_tool_call") => {
+                    let name = format!(
+                        "mcp__{}__{}",
+                        item["server"].as_str().unwrap_or_default(),
+                        item["tool"].as_str().unwrap_or_default()
+                    );
+                    upsert_tool(parts, id, &name, describe(&item["arguments"]), status);
+                }
+                Some("web_search") => upsert_tool(parts, id, "web_search", describe(item), status),
+                Some("command_execution") => {
+                    let detail = item["command"].as_str().unwrap_or_default().chars().take(120).collect();
+                    upsert_tool(parts, id, "shell", detail, status);
+                }
+                _ => {}
+            }
+        }
+        Some("turn.failed") => push_error(parts, event["error"]["message"].as_str().unwrap_or("Gagal menjawab")),
+        Some("error") => push_error(parts, event["message"].as_str().unwrap_or("Gagal menjawab")),
+        _ => {}
+    }
+}
+
+/// The CLI told us how big its conversation is now.
+fn note_usage(session: &mut Session, tokens: u64) {
+    if tokens > 0 {
+        session.context_tokens = tokens;
+        session.usage_seen = true;
+    }
+}
+
+/// For a CLI that reported no usage this run: grow the figure by what was said.
+fn estimate_context(session: &mut Session, prompt_chars: usize) {
+    if session.usage_seen {
+        return;
+    }
+    let said: usize = session
+        .messages
+        .last()
+        .map(|m| {
+            m.parts
+                .iter()
+                .map(|p| match p {
+                    Part::Text { text } | Part::Error { text } | Part::Notice { text } => text.chars().count(),
+                    Part::Image { .. } => 4800, // a picture costs roughly 1600 tokens
+                    Part::File { .. } => 600,
+                    Part::Tool { detail, .. } => detail.chars().count() + 40,
+                })
+                .sum()
+        })
+        .unwrap_or(0);
+    session.context_tokens += estimate_tokens(prompt_chars + said);
+}
+
+/// The summarizing run is done: keep its text as the summary, drop the CLI conversation, and leave a
+/// notice in the chat instead of the summary itself.
+fn summarize_into_session(session: &mut Session, before: u64) {
+    let Some(last) = session.messages.last_mut().filter(|m| m.role == "assistant") else { return };
+    let text = last
+        .parts
+        .iter()
+        .filter_map(|p| if let Part::Text { text } = p { Some(text.as_str()) } else { None })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if text.trim().is_empty() {
+        last.parts = vec![Part::Error { text: "Gagal meringkas percakapan. Dilanjutkan tanpa ringkasan.".into() }];
+        return;
+    }
+    let after = estimate_tokens(text.chars().count());
+    last.parts = vec![Part::Notice {
+        text: format!("Percakapan diringkas. Konteks turun dari {} ke {} token.", thousands(before), thousands(after)),
+    }];
+    session.summary = text.trim().to_string();
+    session.cli_id = None;
+    session.context_tokens = after;
+}
+
+/// What a CLI prints besides its answer is mostly its own logging; only the rest says why it failed.
+fn without_noise(stderr: &str) -> String {
+    const NOISE: [&str; 7] = [
+        "WARNING: Logging before", "=== Source Trace", "net/webchannel", "Error in httprequest callback",
+        "debugger.h", "Read loop", "ABORTED: The channel is closed",
+    ];
+    stderr
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !NOISE.iter().any(|n| l.contains(n)) && !l.starts_with("E0000"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Close off the answer: no tool is left spinning and a failure always says something.
+fn finish(session: &mut Session, ok: bool, stopped: bool, stderr: &str) {
+    session.running = false;
+    if let Some(last) = session.messages.last_mut().filter(|m| m.role == "assistant") {
+        last.at = chrono::Utc::now().to_rfc3339();
+    }
+    let Some(parts) = reply(session) else { return };
+    for part in parts.iter_mut() {
+        if let Part::Tool { status, .. } = part {
+            if status == "running" {
+                *status = "error".into();
+            }
+        }
+    }
+    let has_error = parts.iter().any(|p| matches!(p, Part::Error { .. }));
+    if stopped {
+        push_error(parts, "Dihentikan.");
+    } else if !has_error && (!ok || parts.is_empty()) {
+        let tail: String = {
+            let clean = without_noise(stderr);
+            let chars: Vec<char> = clean.trim().chars().collect();
+            chars[chars.len().saturating_sub(600)..].iter().collect()
+        };
+        push_error(parts, if tail.is_empty() { "Asisten berhenti tanpa jawaban." } else { &tail });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> Session {
+        Session {
+            id: Uuid::new_v4().to_string(),
+            owner: "u".into(),
+            provider: "claude".into(),
+            title: "t".into(),
+            cli_id: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            messages: vec![Message { role: "assistant".into(), parts: Vec::new(), compact: false, at: String::new() }],
+            running: true,
+            model: String::new(),
+            effort: String::new(),
+            mode: String::new(),
+            commands: Vec::new(),
+            context_tokens: 0,
+            summary: String::new(),
+            usage_seen: false,
+        }
+    }
+
+    fn run(provider: Provider, lines: &[&str]) -> Session {
+        let mut s = session();
+        for line in lines {
+            apply_event(provider, &mut s, &serde_json::from_str(line).unwrap());
+        }
+        s
+    }
+
+    fn summary(s: &Session) -> Vec<String> {
+        s.messages[0]
+            .parts
+            .iter()
+            .map(|p| match p {
+                Part::Text { text } => format!("text:{}", text),
+                Part::Tool { name, detail, status, .. } => format!("tool:{}:{}:{}", name, detail, status),
+                Part::Error { text } => format!("error:{}", text),
+                Part::Notice { text } => format!("notice:{}", text),
+                Part::Image { name, .. } => format!("image:{}", name),
+                Part::File { name, .. } => format!("file:{}", name),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn claude_stream_becomes_tool_then_text() {
+        let s = run(Provider::Claude, &[
+            r#"{"type":"system","subtype":"init","session_id":"abc"}"#,
+            r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1","name":"WebSearch"}}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"WebSearch","input":{"query":"kurs"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"O"}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"K"}}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"OK","session_id":"abc"}"#,
+        ]);
+        assert_eq!(s.cli_id.as_deref(), Some("abc"));
+        assert_eq!(summary(&s), ["tool:WebSearch:kurs:done", "text:OK"]);
+    }
+
+    #[test]
+    fn agy_stream_becomes_tool_then_text() {
+        let s = run(Provider::Agy, &[
+            r#"{"event":"init","conversation_id":"c1","init":{}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"parameters":{"Arguments":{},"ServerName":"kivo","ToolName":"get_brands"}}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"parameters":{"Arguments":{},"ServerName":"kivo","ToolName":"get_brands"}}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"OK"}}"#,
+            r#"{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"OK"}}"#,
+        ]);
+        assert_eq!(s.cli_id.as_deref(), Some("c1"));
+        assert_eq!(summary(&s), ["tool:mcp__kivo__get_brands::done", "text:OK"]);
+    }
+
+    #[test]
+    fn codex_stream_becomes_text_and_failure() {
+        let s = run(Provider::Codex, &[
+            r#"{"type":"thread.started","thread_id":"th"}"#,
+            r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Halo"}}"#,
+            r#"{"type":"turn.failed","error":{"message":"quota"}}"#,
+        ]);
+        assert_eq!(s.cli_id.as_deref(), Some("th"));
+        assert_eq!(summary(&s), ["text:Halo", "error:quota"]);
+    }
+
+    #[test]
+    fn every_cli_reports_how_big_the_conversation_is() {
+        let claude = run(Provider::Claude, &[
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":900,"cache_creation_input_tokens":90,"output_tokens":5},"content":[]}}"#,
+        ]);
+        assert_eq!(claude.context_tokens, 1005);
+        let agy = run(Provider::Agy, &[
+            r#"{"event":"result","result":{"status":"SUCCESS","usage":{"input_tokens":15881,"output_tokens":32,"thinking_tokens":30}}}"#,
+        ]);
+        assert_eq!(agy.context_tokens, 15913);
+        let codex = run(Provider::Codex, &[r#"{"type":"turn.completed","usage":{"input_tokens":700,"cached_input_tokens":600,"output_tokens":50}}"#]);
+        assert_eq!(codex.context_tokens, 750);
+    }
+
+    #[test]
+    fn without_a_report_the_size_is_estimated_from_what_was_said() {
+        let mut s = session();
+        push_text(reply(&mut s).unwrap(), &"a".repeat(300));
+        estimate_context(&mut s, 90);
+        assert_eq!(s.context_tokens, 130);
+    }
+
+    #[test]
+    fn a_summary_replaces_the_cli_conversation_and_is_handed_to_the_next_one() {
+        let mut s = session();
+        s.cli_id = Some("old".into());
+        s.context_tokens = 412_000;
+        s.messages[0].compact = true;
+        push_text(reply(&mut s).unwrap(), "User sells medicine; branch_001; reorder paracetamol.");
+        summarize_into_session(&mut s, 412_000);
+        assert_eq!(s.cli_id, None);
+        assert!(s.summary.starts_with("User sells medicine"));
+        assert_eq!(summary(&s), ["notice:Percakapan diringkas. Konteks turun dari 412k ke 18 token."]);
+
+        let req: SendRequest = serde_json::from_value(json!({
+            "sessionId": null, "token": "t", "provider": "claude", "prompt": "lanjut", "mode": "read", "web": false
+        }))
+        .unwrap();
+        let first = with_instructions(&req, &s, "branch_001");
+        assert!(first.contains("reorder paracetamol") && first.ends_with("lanjut"));
+    }
+
+    #[test]
+    fn an_empty_summary_keeps_the_conversation() {
+        let mut s = session();
+        s.cli_id = Some("keep".into());
+        summarize_into_session(&mut s, 5000);
+        assert_eq!(s.cli_id.as_deref(), Some("keep"));
+        assert!(summary(&s)[0].starts_with("error:"));
+    }
+
+    #[test]
+    fn cli_logging_noise_is_not_shown_as_the_error() {
+        let noisy = "WARNING: Logging before InitGoogle() is written to STDERR\nE0000 00:00:1 debugger.h:23] ABORTED: The channel is closed\nquota exhausted\n=== Source Trace: ===\nnet/webchannel/x.cc:305";
+        assert_eq!(without_noise(noisy), "quota exhausted");
+    }
+
+    #[test]
+    fn a_silent_crash_still_shows_why() {
+        let mut s = session();
+        finish(&mut s, false, false, "not logged in");
+        assert_eq!(summary(&s), ["error:not logged in"]);
+        assert!(!s.running);
+    }
+
+    #[test]
+    fn agy_only_gets_shell_and_files_in_full_mode() {
+        let locked = agy_permissions(false, false, &["blender".into()], &["add_item"], &[])["permissions"]["deny"].to_string();
+        for rule in ["command(*)", "write_file(*)", "read_file(*)", "read_url(*)", "mcp(blender/*)", "mcp(kivo/add_item)"] {
+            assert!(locked.contains(rule), "missing {}", rule);
+        }
+        let full = agy_permissions(true, true, &["blender".into()], &[], &[])["permissions"]["deny"].to_string();
+        assert_eq!(full, "[]");
+    }
+
+    #[test]
+    fn agy_models_are_grouped_by_effort() {
+        let models = parse_agy_models(
+            "Fetching...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n",
+        );
+        let flat: Vec<_> = models.iter().map(|m| (m.id.as_str(), m.label.as_str(), m.efforts.join(","))).collect();
+        assert_eq!(
+            flat,
+            [
+                ("gemini-4-neon", "Gemini 4 Neon", "low,high".to_string()),
+                ("gemini-pro-orchestrator", "Orchestrator (Carbon)", String::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn disabled_tool_names_cannot_smuggle_arguments() {
+        let req: SendRequest = serde_json::from_value(json!({
+            "sessionId": null, "token": "t", "provider": "claude", "prompt": "x", "mode": "read", "web": false,
+            "disabledTools": ["add_item", "a b --dangerously-skip-permissions", "x'],y"]
+        }))
+        .unwrap();
+        assert_eq!(req.blocked_tools(), ["add_item"]);
+    }
+}
