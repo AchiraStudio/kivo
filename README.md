@@ -1,4 +1,4 @@
-# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.8.0)
+# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.9.5)
 
 <div align="center">
 
@@ -7,7 +7,7 @@
 **Next-Generation Offline-First Point of Sale & Enterprise Resource Planning**  
 *Engineered with Rust, Tauri 2.0, React 19, SQLite, and Supabase Cloud Sync.*
 
-[![Release](https://img.shields.io/badge/version-1.8.0-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
+[![Release](https://img.shields.io/badge/version-1.9.5-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
 [![Rust](https://img.shields.io/badge/rust-2021%20edition-orange.svg)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/tauri-v2.0-24C8D8.svg)](https://tauri.app/)
 [![React](https://img.shields.io/badge/react-v19-61DAFB.svg)](https://react.dev/)
@@ -19,7 +19,7 @@
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 [Fitur Utama](#-fitur-utama-ekosistem-kivo) •
-[Apa yang Baru](#-apa-yang-baru-di-versi-154) •
+[Apa yang Baru](#-apa-yang-baru-di-versi-19) •
 [MCP Server](#-kivo-mcp-server-hubungkan-claude--cursor) •
 [Arsitektur Sistem](#-arsitektur-sistem) •
 [Instalasi & Menjalankan](#-instalasi--menjalankan) •
@@ -41,65 +41,27 @@ Ketika internet aktif, sistem secara otomatis melakukan sinkronisasi dua arah (*
 
 Kivo dibangun dengan prinsip privasi mutlak: **100% Bring Your Own Key (BYOK)**. Tidak ada API key, database pihak ketiga, ataupun kredensial tersembunyi yang ditanam di dalam aplikasi.
 
-Anda juga **tidak perlu menginstal aplikasi di setiap kasir**: nyalakan **Host QR Terminal**, lalu staf dapat membuka kasir dari smartphone (iPhone/Android) atau tablet/iPad melalui Wi-Fi lokal.
+Anda juga **tidak perlu menginstal aplikasi di setiap kasir**: staf dapat membuka kasir dari smartphone (iPhone/Android) atau tablet/iPad, lewat Wi-Fi toko atau lewat akses online.
 
 ---
 
-## ✨ Apa yang Baru di Versi 1.6.0?
+## ✨ Apa yang Baru di Versi 1.9?
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                         HIGHLIGHT RILIS KIVO v1.6.0                    │
-├────────────────────────────────────────────────────────────────────────┤
-│ 📱 Aplikasi Android        · APK resmi di setiap rilis GitHub          │
-│ 🔄 Update Otomatis         · Unduh & pasang versi baru dari dalam app  │
-│ 🧭 UI HP Dirombak          · Bilah bawah, tombol Kasir, bottom sheet   │
-│ 👤 Input Pelanggan Cepat   · Form HP, tier 1 ketukan, Simpan + Baru    │
-└────────────────────────────────────────────────────────────────────────┘
-```
+* **Menyambung perangkat kini harus diizinkan:** HP atau browser di Wi-Fi yang sama meminta **kode 8 karakter** dari PC utama (sekali per perangkat), lalu tetap masuk dengan akun. PC kasir kedua memakai link dari PC utama. Tombol **Cabut semua perangkat** memutus semuanya sekaligus. Lihat [Menyambungkan perangkat](#-menyambungkan-perangkat).
+* **Kivo AI:** Claude Code, Codex, dan Antigravity di jendela sendiri, langsung tersambung ke data toko, dengan pemakaian limit, laporan, tugas harian, dan terminal CLI.
 
-* **Aplikasi Android:** Terhubung ke komputer kasir lewat Wi-Fi (pindai Host QR atau ketik IP) atau dipakai mandiri. Kamera HP untuk scan barcode, termasuk di WebView Android yang tidak punya detektor bawaan. Lihat [Aplikasi Android](#-aplikasi-android).
-* **Update Otomatis Android:** Aplikasi memeriksa rilis GitHub, mengunduh APK, memeriksa checksum dan kunci tanda tangan, lalu membukanya di pemasang Android.
-* **UI HP Dirombak:** Top bar dengan status koneksi, bilah bawah dengan tombol Kasir di tengah dan lencana keranjang, menu *bottom sheet*, daftar produk berbentuk kartu, area sentuh lebih besar di kasir, dan tombol Kembali Android yang menutup panel sebelum keluar.
-* **Input Pelanggan Cepat:** Form pelanggan di HP, filter tier, telepon/WhatsApp, **Perpanjang** member satu ketukan, dan tambah pelanggan langsung dari kasir.
-* **Rilis Windows + Android Sekaligus:** Satu tag versi membangun installer Windows dan APK, lalu menerbitkannya dalam satu rilis.
+Catatan lengkap tiap versi: [GitHub Releases](https://github.com/AchiraStudio/kivo/releases).
 
-Catatan rilis lengkap: [GitHub Releases](https://github.com/AchiraStudio/kivo/releases/tag/v1.6.0).
+### 🔗 Menyambungkan perangkat
 
-### Sorotan v1.5.5
+| Perangkat | Caranya |
+| :--- | :--- |
+| HP Android, satu Wi-Fi | Buka aplikasi Kivo, ketuk nama komputer kasir, ketik kode dari **Pengaturan ➔ Jaringan & Online**, lalu masuk dengan akun. |
+| HP atau tablet lewat browser | Buka alamat yang tampil di atas kode pada PC utama, ketik kodenya, lalu masuk. |
+| Dari luar toko | Nyalakan **akses online** di PC utama, lalu scan QR dari aplikasi Kivo. QR itu langsung masuk dengan akun Anda, jadi jangan dibagikan. |
+| PC kasir kedua | Tempel link dari PC utama di **Pengaturan ➔ Jaringan & Online**. |
 
-* **Scanner 2D (QR / DataMatrix GS1)**, **Registrasi Cepat** barcode, scan langsung ke keranjang, dan pembacaan scan yang lebih andal. Lihat [catatan rilis v1.5.5](https://github.com/AchiraStudio/kivo/releases/tag/v1.5.5).
-
-### Sorotan v1.5.4
-
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                         HIGHLIGHT RILIS KIVO v1.5.4                    │
-├────────────────────────────────────────────────────────────────────────┤
-│ 🔌 MCP Server Bawaan   · Hubungkan Claude/Cursor ke data Kivo (59 tool)│
-│ 📷 Scan Kamera         · Scan barcode via kamera HP/tablet di semua    │
-│                          alur stok, penerimaan, dan kasir              │
-│ 🔫 Scanner Hardware    · Hook baru: bunyi beep, anti salah-scan        │
-│ 🤖 Kivo AI Lebih Pintar· 45 tool, input barang massal dalam 1 langkah  │
-└────────────────────────────────────────────────────────────────────────┘
-```
-
-* **MCP Server Bawaan:** Server MCP (*Streamable HTTP*) berjalan otomatis bersama aplikasi desktop di `http://127.0.0.1:3700/mcp`, diamankan dengan Bearer token. Lihat [panduan MCP](#-kivo-mcp-server-hubungkan-claude--cursor).
-* **Scan Barcode via Kamera:** Tombol scan ditambahkan di **POS**, **Daftar Produk**, **Form Produk**, **Tambah Stok Massal**, **Stock Opname**, dan **Penerimaan Langsung**. Tersedia input manual sebagai cadangan bila kamera tidak tersedia.
-* **Hook Scanner Hardware Baru:** Opsi `enabled`, `minLength`, `maxKeyIntervalMs`, `allowInInputs`, dan `playBeep`; scan diakhiri `Enter` atau `Tab`, mengabaikan kombinasi Ctrl/Alt/Meta, dan memberi nada beep saat berhasil/gagal.
-* **Kivo AI Diperkuat:** Toolset AI naik menjadi 45 tool (termasuk `bulk_add_items`, `bulk_stock_opname`, edit harga eceran/grosir/HPP, buat & hapus promo). AI memakai default cerdas dan tidak lagi menanyakan field opsional berulang kali.
-
-Catatan rilis lengkap: [GitHub Releases](https://github.com/AchiraStudio/kivo/releases/tag/v1.5.4) · semua versi: [daftar rilis](https://github.com/AchiraStudio/kivo/releases).
-
-### Sorotan Rilis Sebelumnya (v1.4.0 – v1.5.3)
-
-* **Terminal Kasir Web Zero-Install (LAN Host Engine):** Komputer kasir utama menjadi server lokal (server HTTP/RPC tersemat di Rust, port default `3699`). Klik **Host QR** di topbar, pindai dengan kamera HP/tablet, dan kasir langsung terbuka di browser dengan sesi workspace induk.
-* **UI/UX Mobile & Tablet "Space-Efficient":** Bottom navigation, sidebar desktop otomatis sembunyi di `< 768px`, tab Katalog/Keranjang 50/50, dan *Floating Cart Capsule* dengan total real-time.
-* **Kartu Produk Standout:** Avatar bertema kategori, indikator stok berwarna (`● 24`, `● Sisa 2`, `● Habis`), dan highlight otomatis untuk item di keranjang.
-* **Design System "Calm Utility" (v1.5.2):** Satu sistem desain untuk seluruh halaman, modal, drawer, dan dropdown ([`DESIGN.md`](DESIGN.md)).
-* **Topbar Terpadu & Perbaikan Mobile (v1.5.3):** Topbar desktop 44px tunggal, bottom navigation yang tidak lagi menutupi tombol checkout, dan perbaikan loop reload sinkronisasi LAN di POS.
-* **Pembersihan Workspace Hantu:** Supabase Cloud menjadi penentu mutlak ketersediaan workspace saat online.
-* **Build Android:** Skrip `npm run android:apk` tersedia untuk membuat APK (lihat [Instalasi](#-instalasi--menjalankan)).
+Setelah memperbarui dari versi sebelum 1.9.4, perbarui semua perangkat bersamaan dan sambungkan ulang.
 
 ---
 
@@ -158,9 +120,10 @@ Catatan rilis lengkap: [GitHub Releases](https://github.com/AchiraStudio/kivo/re
 ### 5. 🤖 Kivo AI (Claude Code, Codex, Antigravity)
 * **Jendela AI tersendiri:** Tombol AI di title bar membuka jendela chat yang menjalankan CLI agent di PC ini dengan akun Anda sendiri.
 * **Langsung tersambung ke data toko:** Kivo MCP dipasang otomatis, tanpa API key dan tanpa setup manual.
-* **Pilih sendiri:** asisten, model, effort, mode izin (Lihat saja, Rencana, Boleh ubah data, Akses penuh), internet, alat dan perintah.
+* **Pilih sendiri:** asisten, model, effort, internet, alat dan perintah.
+* **Perubahan data minta persetujuan:** perubahan lewat alat toko Kivo disetujui dulu oleh Anda. Pemilik bisa mengunci asisten menjadi baca saja.
 * **Riwayat tersimpan:** chat lama bisa dibuka, dicari, diganti nama, dan dilanjutkan.
-* **Kunci oleh pemilik:** model, effort, dan mode bisa dikunci per pengguna dan per PC.
+* **Kunci oleh pemilik:** model, effort, dan hak ubah data bisa dikunci per pengguna dan per PC.
 * **Ringkas otomatis:** saat percakapan mencapai batas konteks (bawaan 400 ribu token, bisa diubah atau dimatikan di meteran Konteks), AI meringkasnya lalu lanjut di percakapan baru. Berlaku untuk semua CLI. Isi chat di layar tetap utuh.
 * **Lampiran apa saja:** gambar (tempel langsung dengan Ctrl+V, dari clipboard atau link gambar di internet), PDF, Excel, Word, PowerPoint, CSV, teks, dan semua jenis file lain, lewat tombol klip atau diseret ke kotak pesan. File disimpan di PC lalu dibuka asisten lewat alat baca file miliknya sendiri (PDF, Excel, Word, dan PowerPoint dibuatkan salinan teks otomatis), jadi tidak ada batas panjang pesan. Maksimal 10 file (50 MB per file) dan 6 gambar (8 MB per gambar, gambar besar dikecilkan otomatis).
 * **Pemakaian & limit:** sisa limit 5 jam dan mingguan tiap asisten tampil di menu kiri (Claude Code, Antigravity per kelompok model, Codex).
@@ -274,9 +237,7 @@ flowchart TD
 
 ## 🛡️ Arsitektur Keamanan BYOK (Bring Your Own Key)
 
-Kivo menerapkan model keamanan zero-trust:
-
-1. **Tanpa Kredensial Bawaan:** Tidak ada token API, URL Supabase, atau fallback secret di dalam kode sumber maupun file binary rilis.
+1. **Tanpa Kredensial Bawaan:** installer rilis tidak membawa kunci API atau kredensial Supabase. Anda memasukkan milik Anda sendiri.
 2. **Tanpa Compile-Time Leaks:** Makro `option_env!` telah dihapus seluruhnya dari backend Rust, mencegah kebocoran env mesin developer ke aplikasi pengguna.
 3. **Penyimpanan Terisolasi:** Kredensial Supabase disimpan di SQLite lokal (`global_settings`) dan `localStorage` pengguna.
 4. **Pembersihan Cloud Aman (Safe Cloud Nuke):** Dirancang hierarkis (child-to-parent) dan **mengecualikan secara mutlak** tabel `users`, `user_roles`, `workspaces`, dan `workspace_members`.
@@ -338,7 +299,7 @@ Kivo menerapkan model keamanan zero-trust:
 
 Aplikasi Android punya dua cara pakai, dipilih saat pertama dibuka:
 
-* **Terhubung ke komputer kasir (disarankan):** HP menjadi terminal untuk Kivo desktop lewat Wi-Fi yang sama. Pindai **Host QR** di topbar Kivo desktop (atau ketik alamat IP-nya) dan HP langsung masuk dengan akun kasir. Stok, penjualan, dan laporan selalu sama dengan komputer.
+* **Terhubung ke komputer kasir (disarankan):** HP menjadi terminal untuk Kivo desktop lewat Wi-Fi yang sama. Lihat [Menyambungkan perangkat](#-menyambungkan-perangkat). Stok, penjualan, dan laporan selalu sama dengan komputer.
 * **Mandiri:** HP menyimpan database sendiri (SQLite lokal), lengkap dengan Setup Wizard dan sinkronisasi cloud.
 
 Antarmuka HP memakai bilah bawah dengan tombol **Kasir** di tengah, penanda koneksi ke komputer kasir, menu bergaya *bottom sheet*, dan tombol Kembali Android yang menutup panel sebelum keluar aplikasi. Pemindaian barcode memakai kamera HP (izin kamera diminta saat pertama dipakai).
