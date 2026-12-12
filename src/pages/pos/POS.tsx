@@ -128,6 +128,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
   const [showHistory, setShowHistory] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [receiptSaleId, setReceiptSaleId] = useState<string | null>(null);
+  const [receiptPrint, setReceiptPrint] = useState(false);
   
   // Tour Guide
   const [runTour, setRunTour] = useState(false);
@@ -225,6 +226,8 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
   scanLogicRef.current = async (raw: string) => {
     const parsed = parseScan(raw);
     if (parsed.candidates.length === 0) return;
+    // A scan on top of the after-sale window starts the next sale.
+    setReceiptSaleId(null);
 
     let match: Item | null = null;
     try {
@@ -254,7 +257,8 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
   // Hardware scanner hook. The search box is auto-focused and is where scans usually land, so it is
   // explicitly allowed; other fields (price edit, qty, ...) are left alone.
   useBarcodeScanner(handleBarcodeScan, {
-    enabled: !showPayment && !showCustomerPicker && !receiptSaleId && !showHistory && !showClearConfirm && !showCameraScanner,
+    // Stays on over the after-sale window: scanning the next customer's first item closes it.
+    enabled: !showPayment && !showCustomerPicker && !showHistory && !showClearConfirm && !showCameraScanner,
     allowInInputs: (el) => el === searchInputRef.current,
     playBeep: false,
   });
@@ -758,10 +762,10 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     setShowPayment(false);
     setSelectedCartIdx(-1);
     
-    if (print) {
-      setReceiptSaleId(saleId); // focus returns to the search box when the receipt closes
-    } else {
-      focusSearch();
+    // The same review for both buttons; focus returns to the search box when it closes.
+    setReceiptPrint(print);
+    setReceiptSaleId(saleId);
+    if (!print) {
       getSettings().then(settings => {
         // Same switch the receipt path honors: "Buka laci otomatis" in Hardware settings.
         if (settings.find(s => s.key === 'drawer_auto_open')?.value === 'false') return;
@@ -1685,6 +1689,8 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
           }
           onClose={() => setShowPayment(false)}
           onSuccess={handlePaymentSuccess}
+          onSetQty={setQty}
+          onRemoveItem={removeItem}
         />
       )}
 
@@ -1700,6 +1706,8 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
       {receiptSaleId && (
         <ReceiptModal
           saleId={receiptSaleId}
+          print={receiptPrint}
+          title="Transaksi Berhasil"
           onClose={() => {
             setReceiptSaleId(null);
             focusSearch();

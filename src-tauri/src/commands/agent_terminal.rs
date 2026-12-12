@@ -39,7 +39,8 @@ mod desktop {
         master: Box<dyn MasterPty + Send>,
         child: Box<dyn Child + Send + Sync>,
         pid: u32,
-        buffer: Arc<Mutex<Vec<u8>>>,
+        /// The latest output, and how many bytes there have been in all, so a redraw knows what it already holds.
+        buffer: Arc<Mutex<(Vec<u8>, u64)>>,
         /// The MCP token handed to this terminal, released when it ends.
         mcp_token: Option<String>,
     }
@@ -190,7 +191,7 @@ mod desktop {
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let pid = child.process_id().unwrap_or(0);
-        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let buffer = Arc::new(Mutex::new((Vec::new(), 0u64)));
         let info = TermInfo { id: id.clone(), provider, mode, title, alive: true };
 
         with_terms(|t| {
@@ -208,14 +209,18 @@ mod desktop {
                 match reader.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if let Ok(mut buf) = buffer.lock() {
+                        let mut end = 0;
+                        if let Ok(mut guard) = buffer.lock() {
+                            let (buf, total) = &mut *guard;
                             buf.extend_from_slice(&chunk[..n]);
                             if buf.len() > KEEP_BYTES {
                                 let cut = buf.len() - KEEP_BYTES;
                                 buf.drain(..cut);
                             }
+                            *total += n as u64;
+                            end = *total;
                         }
-                        let _ = emitter.emit("kivo:term", serde_json::json!({ "id": tid, "data": b64(&chunk[..n]) }));
+                        let _ = emitter.emit("kivo:term", serde_json::json!({ "id": tid, "data": b64(&chunk[..n]), "end": end }));
                     }
                 }
             }
@@ -251,11 +256,11 @@ mod desktop {
         })
     }
 
-    pub fn attach(id: &str) -> Result<String, String> {
+    pub fn attach(id: &str) -> Result<serde_json::Value, String> {
         with_terms(|t| {
             let term = t.get(id).ok_or("Terminal tidak ditemukan")?;
-            let buf = term.buffer.lock().map(|b| b.clone()).unwrap_or_default();
-            Ok(b64(&buf))
+            let (buf, end) = term.buffer.lock().map(|b| b.clone()).unwrap_or_default();
+            Ok(serde_json::json!({ "data": b64(&buf), "end": end }))
         })
     }
 
@@ -343,14 +348,14 @@ pub async fn term_resize(token: String, id: String, cols: u16, rows: u16, state:
 
 /// Everything the terminal printed so far (base64), to redraw it after the window was closed and opened again.
 #[tauri::command]
-pub async fn term_attach(token: String, id: String, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn term_attach(token: String, id: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     super::agent_import::owner_only(token, &state).await?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     return desktop::attach(&id);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = id;
-        Ok(String::new())
+        Ok(serde_json::Value::Null)
     }
 }
 

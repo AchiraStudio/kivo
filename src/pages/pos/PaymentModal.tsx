@@ -4,7 +4,7 @@ import { PosLine } from './POSStore';
 import { createSale, CreateSaleInput, invoke } from '../../lib/api';
 import {
     Banknote, CreditCard, Smartphone, ArrowRightLeft,
-    CheckCircle2, Ticket, ShoppingBag, Percent
+    CheckCircle2, Ticket, ShoppingBag, Percent, Minus, Plus, Trash2
 } from 'lucide-react';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
@@ -22,6 +22,8 @@ interface PaymentModalProps {
     discountAmount: number;
     onClose: () => void;
     onSuccess: (saleId: string, print: boolean) => void;
+    onSetQty: (itemId: string, qty: number) => void;
+    onRemoveItem: (itemId: string) => void;
 }
 
 interface Bank { id: string; name: string; code: string; }
@@ -36,7 +38,7 @@ const PAYMENT_METHODS = [
 
 type MethodKey = typeof PAYMENT_METHODS[number]['key'];
 
-export default function PaymentModal({ branchId, cart, total, priceType, customerId, taxAmount, discountAmount, onClose, onSuccess }: PaymentModalProps) {
+export default function PaymentModal({ branchId, cart, total, priceType, customerId, taxAmount, discountAmount, onClose, onSuccess, onSetQty, onRemoveItem }: PaymentModalProps) {
     const [adjustedTotalStr, setAdjustedTotalStr] = useState(total.toString());
     const lastResolvedTotal = useRef<number>(total);
 
@@ -55,6 +57,11 @@ export default function PaymentModal({ branchId, cart, total, priceType, custome
     const [loading, setLoading] = useState(false);
     const amountInputRef = useRef<HTMLInputElement>(null);
     const { user } = useAuthStore();
+    /** The cashier entered the money received: keep it when the cart changes under it. */
+    const tendered = useRef(false);
+    const shownTotal = useRef(total);
+    /** The quantity being typed, so the field can be empty for a moment. */
+    const [qtyDraft, setQtyDraft] = useState<{ id: string; value: string } | null>(null);
 
     // Parse manual discount: supports "5000" (fixed Rp) or "10%" (percent of total)
     const parseManualDiscount = (str: string, baseTotal: number): number => {
@@ -109,6 +116,27 @@ export default function PaymentModal({ branchId, cart, total, priceType, custome
         setAdjustedTotalStr(resolved.toString());
     };
 
+    // An item was added or removed here: the bill follows, and so does a prefilled amount. Money the cashier
+    // typed stays, so a bigger bill shows what is still missing.
+    useEffect(() => {
+        if (total === shownTotal.current) return;
+        shownTotal.current = total;
+        setAdjustedTotalStr(total.toString());
+        if (tendered.current) return;
+        const filled = PAYMENT_METHODS.filter(m => lastResolvedAmounts.current[m.key] > 0);
+        if (filled.length > 1) return;
+        const key = filled[0]?.key ?? activeMethod;
+        const net = Math.max(0, total - parseManualDiscount(manualDiscountStr, total));
+        lastResolvedAmounts.current[key] = net;
+        setAmounts(prev => ({ ...prev, [key]: net > 0 ? net.toString() : '' }));
+    }, [total]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const removeLine = (itemId: string) => {
+        const last = !cart.some(l => !l.is_bogo_free && l.item_id !== itemId);
+        onRemoveItem(itemId);
+        if (last) onClose();
+    };
+
     useEffect(() => {
         // Load banks from DB
         invoke<Bank[]>('get_banks').then(setBanks).catch(() => {});
@@ -143,10 +171,11 @@ export default function PaymentModal({ branchId, cart, total, priceType, custome
             window.removeEventListener('keydown', downHandler);
             window.removeEventListener('keyup', upHandler);
         };
-    }, [isReady, loading, amounts, bankIds, voucher, resolvedTotal]);
+    });
 
     const setAmount = (method: MethodKey, val: string) => {
         const cleanVal = typeof val === 'string' ? val.replace(/[a-zA-Z]/g, '') : val;
+        tendered.current = true;
         setAmounts(prev => ({ ...prev, [method]: cleanVal }));
     };
 
@@ -176,6 +205,7 @@ export default function PaymentModal({ branchId, cart, total, priceType, custome
         // If only 1 method (e.g. the default cash) was filled, transfer the amount to the new method
         if (filledMethods.length <= 1) {
             const currentTotal = netTotal > 0 ? netTotal : total;
+            tendered.current = false; // the new method starts at the bill, so it follows it
             setAmounts({
                 cash: '', transfer: '', debit: '', credit: '', qris: '',
                 [methodKey]: currentTotal.toString(),
@@ -567,11 +597,12 @@ export default function PaymentModal({ branchId, cart, total, priceType, custome
                             <span className="text-xs text-dim tnum">{cart.length} produk</span>
                         </div>
 
-                        <div className="max-h-40 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
+                        <div className="max-h-72 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
                             {cart.map((item, idx) => {
                                 const lineSubtotal = item.qty * item.price - (item.discount_amount || 0);
                                 return (
-                                    <div key={idx} className="flex items-center justify-between text-xs py-2 px-2.5 rounded-lg bg-card border border-line/70">
+                                    <div key={`${item.item_id}-${item.is_bogo_free ? 'free' : idx}`} className="text-xs py-2 px-2.5 rounded-lg bg-card border border-line/70">
+                                        <div className="flex items-center justify-between">
                                         <div className="min-w-0 flex-1 pr-2">
                                             <p className="font-semibold text-heading truncate">
                                                 {item.item_name}
@@ -595,6 +626,54 @@ export default function PaymentModal({ branchId, cart, total, priceType, custome
                                                 </p>
                                             )}
                                         </div>
+                                        </div>
+                                        {!item.is_bogo_free && (
+                                            <div className="mt-1.5 flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSetQty(item.item_id, item.qty - 1)}
+                                                    disabled={item.qty <= 1 || loading}
+                                                    aria-label={`Kurangi ${item.item_name}`}
+                                                    className="w-11 h-11 sm:w-8 sm:h-8 rounded-md border border-line bg-muted text-heading flex items-center justify-center cursor-pointer hover:bg-muted-hover disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                                >
+                                                    <Minus size={14} aria-hidden="true" />
+                                                </button>
+                                                <input
+                                                    type="text"
+                                                    inputMode="decimal"
+                                                    aria-label={`Jumlah ${item.item_name}`}
+                                                    value={qtyDraft?.id === item.item_id ? qtyDraft.value : String(item.qty)}
+                                                    onFocus={e => e.target.select()}
+                                                    onChange={e => {
+                                                        const value = e.target.value.replace(/[^0-9.,]/g, '');
+                                                        setQtyDraft({ id: item.item_id, value });
+                                                        const qty = parseFloat(value.replace(',', '.'));
+                                                        if (qty > 0) onSetQty(item.item_id, qty);
+                                                    }}
+                                                    onBlur={() => setQtyDraft(null)}
+                                                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }}
+                                                    className="w-16 h-11 sm:h-8 rounded-md border border-line bg-input text-center text-sm font-bold text-heading tnum outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
+                                                />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onSetQty(item.item_id, item.qty + 1)}
+                                                    disabled={loading}
+                                                    aria-label={`Tambah ${item.item_name}`}
+                                                    className="w-11 h-11 sm:w-8 sm:h-8 rounded-md border border-line bg-muted text-heading flex items-center justify-center cursor-pointer hover:bg-muted-hover disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                                >
+                                                    <Plus size={14} aria-hidden="true" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeLine(item.item_id)}
+                                                    disabled={loading}
+                                                    aria-label={`Hapus ${item.item_name}`}
+                                                    className="ml-auto w-11 h-11 sm:w-8 sm:h-8 rounded-md text-danger flex items-center justify-center cursor-pointer hover:bg-danger-soft disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                                >
+                                                    <Trash2 size={14} aria-hidden="true" />
+                                                </button>
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             })}

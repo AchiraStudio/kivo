@@ -1,14 +1,9 @@
-import { Printer, CheckCircle2, AlertTriangle, RefreshCw, Loader2 } from 'lucide-react';
+import { Printer, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { getSaleDetail, SaleDetail, getSettings, printRawReceipt } from '../../lib/api';
 import { EscPosBuilder } from '../../lib/escpos';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
-
-interface ReceiptModalProps {
-    saleId: string;
-    onClose: () => void;
-}
 
 function generateReceiptBytes(data: SaleDetail, settings: { key: string; value: string }[]): number[] {
     const pWidth = settings.find(s => s.key === 'printer_width')?.value || '80mm';
@@ -113,13 +108,33 @@ function generateReceiptBytes(data: SaleDetail, settings: { key: string; value: 
     return builder.build();
 }
 
-export default function ReceiptModal({ saleId, onClose }: ReceiptModalProps) {
+interface ReceiptModalProps {
+    saleId: string;
+    onClose: () => void;
+    /** Send the receipt to the printer on open. Off for "Simpan" without printing. */
+    print?: boolean;
+    title?: string;
+}
+
+const AUTO_CLOSE_SECONDS = 5;
+const rp = (n: number) => `Rp ${Math.round(n).toLocaleString('id-ID')}`;
+const METHOD_LABEL: Record<string, string> = { cash: 'Tunai', transfer: 'Transfer', debit: 'Debit', credit: 'Kredit', qris: 'QRIS' };
+
+/**
+ * The review of a finished sale: the change to hand back in large type, then what was bought and how it was paid.
+ * Closes by itself after a few seconds or on Enter, and stays open when something went wrong.
+ */
+export default function ReceiptModal({ saleId, onClose, print = true, title = 'Struk Transaksi' }: ReceiptModalProps) {
     const [detail, setDetail] = useState<SaleDetail | null>(null);
     const [loadingDetail, setLoadingDetail] = useState(true);
     const [printStatus, setPrintStatus] = useState<'idle' | 'printing' | 'success' | 'error'>('idle');
     const [printMsg, setPrintMsg] = useState<string>('');
     const [timeLeft, setTimeLeft] = useState<number | null>(null);
     const hasPrinted = useRef(false);
+    const doneRef = useRef<HTMLButtonElement>(null);
+    // The parent passes a new function on every render; the countdown must not restart because of that.
+    const closeRef = useRef(onClose);
+    closeRef.current = onClose;
 
     useEffect(() => {
         setLoadingDetail(true);
@@ -127,6 +142,7 @@ export default function ReceiptModal({ saleId, onClose }: ReceiptModalProps) {
             .then(res => {
                 setDetail(res);
                 setLoadingDetail(false);
+                if (!print) setTimeLeft(AUTO_CLOSE_SECONDS);
             })
             .catch(err => {
                 console.error("Failed to load sale details:", err);
@@ -134,9 +150,10 @@ export default function ReceiptModal({ saleId, onClose }: ReceiptModalProps) {
                 setPrintMsg('Gagal memuat rincian transaksi: ' + (err?.message || String(err)));
                 setLoadingDetail(false);
             });
-    }, [saleId]);
+    }, [saleId, print]);
 
     const printReceipt = useCallback(async (data: SaleDetail) => {
+        setTimeLeft(null);
         setPrintStatus('printing');
         setPrintMsg('Menghubungi printer...');
         try {
@@ -148,8 +165,8 @@ export default function ReceiptModal({ saleId, onClose }: ReceiptModalProps) {
             const rawBytes = generateReceiptBytes(data, settings);
             await printRawReceipt(pName, rawBytes);
             setPrintStatus('success');
-            setPrintMsg(`Struk berhasil dikirim ke printer (${pName || 'printer default Windows'})`);
-            setTimeLeft(4);
+            setPrintMsg(`Struk dikirim ke ${pName || 'printer default Windows'}`);
+            setTimeLeft(AUTO_CLOSE_SECONDS);
         } catch (e: any) {
             console.error("Print receipt failed:", e);
             setPrintStatus('error');
@@ -158,117 +175,149 @@ export default function ReceiptModal({ saleId, onClose }: ReceiptModalProps) {
     }, []);
 
     useEffect(() => {
-        if (!detail || hasPrinted.current) return;
+        if (!print || !detail || hasPrinted.current) return;
         hasPrinted.current = true;
         printReceipt(detail);
-    }, [detail, printReceipt]);
+    }, [print, detail, printReceipt]);
 
     useEffect(() => {
-        if (timeLeft === null || timeLeft <= 0) return;
-        const timer = setInterval(() => {
-            setTimeLeft(prev => {
-                if (prev === null || prev <= 1) {
-                    clearInterval(timer);
-                    onClose();
-                    return 0;
-                }
-                return prev - 1;
-            });
-        }, 1000);
-
-        return () => clearInterval(timer);
-    }, [timeLeft, onClose]);
-
-    const handleManualPrint = () => {
-        if (detail) {
-            setTimeLeft(null);
-            printReceipt(detail);
+        if (timeLeft === null) return;
+        if (timeLeft <= 0) {
+            closeRef.current();
+            return;
         }
-    };
+        const timer = setTimeout(() => setTimeLeft(timeLeft - 1), 1000);
+        return () => clearTimeout(timer);
+    }, [timeLeft]);
+
+    useEffect(() => {
+        doneRef.current?.focus();
+        const onKey = (e: KeyboardEvent) => {
+            // A barcode scan ends in Enter too: the scanner handles that one and marks it prevented.
+            if (e.key !== 'Enter' || e.defaultPrevented || e.repeat) return;
+            e.preventDefault();
+            // Closing before the sale is loaded would lose the print that is waiting for it.
+            if (doneRef.current && !doneRef.current.disabled) closeRef.current();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
+
+    useEffect(() => {
+        if (!loadingDetail) doneRef.current?.focus();
+    }, [loadingDetail]);
+
+    const sale = detail?.sale;
+    const payments = detail?.payments ?? [];
+    const paid = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const change = sale ? Math.max(0, Math.round(paid - sale.grand_total)) : 0;
+    const cashOnly = payments.every(p => p.method === 'cash');
 
     return (
         <Modal
             isOpen={true}
             onClose={onClose}
-            size="md"
-            title="Struk Transaksi"
-            subtitle={detail?.sale?.transaction_no}
-            icon={Printer}
+            size="lg"
+            title={title}
+            subtitle={sale ? `${sale.transaction_no} · ${detail?.cashier_name || 'Kasir'}` : undefined}
+            icon={CheckCircle2}
             footer={
-                <div className="flex items-center justify-between w-full gap-3">
-                    <div>
-                        {timeLeft !== null && printStatus === 'success' && (
-                            <span className="text-xs text-dim tnum">
-                                Menutup dalam <strong className="text-heading">{timeLeft}s</strong>
-                            </span>
-                        )}
-                    </div>
-                    <div className="flex gap-2">
-                        <Button variant="outline" size="sm" type="button" onClick={onClose}>
-                            Tutup
-                        </Button>
+                <div className="flex flex-wrap items-center justify-between w-full gap-2">
+                    <span className="text-xs text-dim tnum" aria-live="off">
+                        {timeLeft !== null && <>Menutup dalam <strong className="text-heading">{timeLeft} detik</strong></>}
+                    </span>
+                    <div className="flex gap-2 ml-auto">
                         <Button
-                            variant="primary"
-                            size="sm"
+                            variant="outline"
+                            size="md"
                             type="button"
-                            onClick={handleManualPrint}
-                            disabled={loadingDetail || printStatus === 'printing'}
+                            onClick={() => detail && printReceipt(detail)}
+                            disabled={!detail || printStatus === 'printing'}
                         >
-                            <RefreshCw size={14} className={printStatus === 'printing' ? 'animate-spin' : ''} />
-                            <span>Cetak Ulang</span>
+                            <Printer size={14} aria-hidden="true" />
+                            <span>{print || printStatus !== 'idle' ? 'Cetak Ulang' : 'Cetak Struk'}</span>
+                        </Button>
+                        <Button ref={doneRef} variant="primary" size="md" type="button" onClick={onClose} disabled={loadingDetail}>
+                            <span>Selesai</span>
+                            <kbd className="hidden sm:inline font-mono text-[11px] opacity-80">(Enter)</kbd>
                         </Button>
                     </div>
                 </div>
             }
         >
             <div className="space-y-3.5">
-                {loadingDetail && printStatus === 'idle' && (
+                {loadingDetail && (
                     <div className="py-6 flex flex-col items-center justify-center gap-2">
                         <Loader2 size={22} className="animate-spin text-primary" />
-                        <span className="text-xs text-dim">Memuat faktur...</span>
+                        <span className="text-xs text-dim">Memuat transaksi...</span>
                     </div>
                 )}
 
-                {printStatus === 'printing' && (
-                    <div className="p-3.5 rounded-xl bg-info-soft border border-info/25 flex items-center gap-3 text-info">
-                        <Loader2 size={18} className="animate-spin shrink-0" />
-                        <span className="text-xs font-semibold">{printMsg}</span>
+                {sale && (
+                    <div className="rounded-xl bg-success-soft border-2 border-success/40 px-4 py-5 text-center">
+                        <p className="text-sm font-semibold text-success">Kembalian</p>
+                        <p className="mt-1 text-5xl sm:text-6xl font-extrabold tracking-tight text-success tnum break-all">{rp(change)}</p>
+                        {change === 0 && (
+                            <p className="mt-1.5 text-xs font-semibold text-body">
+                                {cashOnly ? 'Uang pas, tidak ada kembalian' : `Lunas lewat ${payments.map(p => METHOD_LABEL[p.method] ?? p.method).join(', ')}, tidak ada kembalian`}
+                            </p>
+                        )}
                     </div>
                 )}
 
-                {printStatus === 'success' && (
-                    <div className="p-3.5 rounded-xl bg-success-soft border border-success/25 flex items-center gap-3 text-success">
-                        <CheckCircle2 size={18} className="shrink-0" />
-                        <div className="text-xs">
-                            <p className="font-semibold">Struk Dicetak</p>
-                            <p className="mt-0.5 opacity-90">{printMsg}</p>
-                        </div>
+                {printStatus !== 'idle' && !loadingDetail && (
+                    <div
+                        role="status"
+                        className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-xs font-semibold ${
+                            printStatus === 'error' ? 'bg-danger-soft border-danger/25 text-danger' : 'bg-muted border-line text-body'
+                        }`}
+                    >
+                        {printStatus === 'printing' && <Loader2 size={14} className="animate-spin shrink-0" />}
+                        {printStatus === 'success' && <CheckCircle2 size={14} className="shrink-0 text-success" />}
+                        {printStatus === 'error' && <AlertTriangle size={14} className="shrink-0" />}
+                        <span>{printMsg}</span>
                     </div>
                 )}
 
-                {printStatus === 'error' && (
-                    <div className="p-3.5 rounded-xl bg-danger-soft border border-danger/25 flex items-center gap-3 text-danger">
-                        <AlertTriangle size={18} className="shrink-0" />
-                        <div className="text-xs">
-                            <p className="font-semibold">Gagal Mencetak</p>
-                            <p className="mt-0.5 opacity-90">{printMsg}</p>
+                {sale && (
+                    <div className="bg-muted/60 p-3.5 rounded-xl border border-line space-y-1.5 text-sm">
+                        <div className="flex justify-between font-bold text-heading">
+                            <span>Total belanja</span>
+                            <span className="tnum">{rp(sale.grand_total)}</span>
                         </div>
+                        {payments.map((p, i) => (
+                            <div key={i} className="flex justify-between text-body">
+                                <span>Dibayar ({METHOD_LABEL[p.method] ?? p.method})</span>
+                                <span className="tnum">{rp(p.amount)}</span>
+                            </div>
+                        ))}
+                        {sale.discount_amount > 0 && (
+                            <div className="flex justify-between text-xs text-dim">
+                                <span>Termasuk diskon</span>
+                                <span className="tnum">-{rp(sale.discount_amount)}</span>
+                            </div>
+                        )}
+                        {sale.tax_amount > 0 && (
+                            <div className="flex justify-between text-xs text-dim">
+                                <span>Pajak</span>
+                                <span className="tnum">{rp(sale.tax_amount)}</span>
+                            </div>
+                        )}
                     </div>
                 )}
 
-                {detail?.sale && (
-                    <div className="bg-muted/60 p-3.5 rounded-xl border border-line space-y-2 text-xs">
-                        <div className="flex justify-between text-dim border-b border-line pb-2">
-                            <span className="font-mono font-semibold text-body">{detail.sale.transaction_no}</span>
-                            <span className="tnum">
-                                {new Date(detail.sale.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
-                            </span>
-                        </div>
-                        <div className="flex justify-between font-bold text-heading pt-0.5">
-                            <span>Total</span>
-                            <span className="tnum">Rp {Math.round(detail.sale.grand_total).toLocaleString('id-ID')}</span>
-                        </div>
-                    </div>
+                {detail && detail.lines.length > 0 && (
+                    <ul className="max-h-40 overflow-y-auto custom-scrollbar divide-y divide-line border border-line rounded-xl" aria-label="Barang yang dibeli">
+                        {detail.lines.map((line, i) => (
+                            <li key={i} className="flex justify-between gap-3 px-3 py-2 text-xs">
+                                <span className="min-w-0">
+                                    <span className="block font-semibold text-heading truncate">{line.item_name || 'Produk'}</span>
+                                    <span className="text-dim tnum">{line.qty} {line.unit_name || 'Pcs'} × {rp(line.price)}</span>
+                                </span>
+                                <span className="shrink-0 font-semibold text-heading tnum">{rp(line.subtotal || line.qty * line.price - (line.discount_amount || 0))}</span>
+                            </li>
+                        ))}
+                    </ul>
                 )}
             </div>
         </Modal>

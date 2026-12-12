@@ -154,7 +154,7 @@ export const termOpen = (token: string, provider: ProviderId, mode: TermInfo['mo
   invoke<TermInfo>('term_open', { token, provider, mode, remote, cols, rows });
 export const termWrite = (token: string, id: string, data: string) => invoke<void>('term_write', { token, id, data });
 export const termResize = (token: string, id: string, cols: number, rows: number) => invoke<void>('term_resize', { token, id, cols, rows });
-export const termAttach = (token: string, id: string) => invoke<string>('term_attach', { token, id });
+export const termAttach = (token: string, id: string) => invoke<{ data: string; end: number }>('term_attach', { token, id });
 export const termList = (token: string) => invoke<TermInfo[]>('term_list', { token });
 export const termClose = (token: string, id: string) => invoke<void>('term_close', { token, id });
 

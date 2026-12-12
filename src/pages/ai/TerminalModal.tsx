@@ -35,21 +35,21 @@ function Screen({ token, term, onKey }: { token: string; term: TermInfo; onKey?:
     let gone = false;
 
     // What the terminal printed before this screen existed, then everything new.
-    const early: Uint8Array[] = [];
+    const early: { bytes: Uint8Array; end: number }[] = [];
     let replayed = false;
-    const un = listen<{ id: string; data: string }>('kivo:term', ({ payload }) => {
+    const un = listen<{ id: string; data: string; end: number }>('kivo:term', ({ payload }) => {
       if (payload.id !== term.id) return;
       const bytes = fromBase64(payload.data);
       if (replayed) screen.write(bytes);
-      else early.push(bytes);
+      else early.push({ bytes, end: payload.end });
     });
     termAttach(token, term.id)
       .then((all) => {
         if (gone) return;
-        if (all) screen.write(fromBase64(all));
+        if (all.data) screen.write(fromBase64(all.data));
         replayed = true;
-        // Output that arrived while the replay was loading is already inside it only if it came before; the
-        // overlap is at most a few bytes of the newest chunk, so drop it instead of printing twice.
+        // Of what arrived while the replay was loading, write only what the replay did not hold yet.
+        early.filter((c) => c.end > all.end).forEach((c) => screen.write(c.bytes));
         early.length = 0;
         void termResize(token, term.id, screen.cols, screen.rows).catch(() => undefined);
       })
