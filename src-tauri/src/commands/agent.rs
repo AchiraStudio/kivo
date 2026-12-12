@@ -1600,6 +1600,38 @@ fn finish(session: &mut Session, ok: bool, stopped: bool, stderr: &str) {
 mod tests {
     use super::*;
 
+    // ─── golden recordings from the real CLIs ────────────────────────────────
+    // One "read this file and tell me what it says" answer each, cut down to the fields the parsers
+    // read: Claude Code 2.1.346 and Antigravity CLI 1.5.29. Codex has no recording yet.
+
+    fn replay(provider: Provider, recording: &str) -> Session {
+        let lines: Vec<&str> = recording.lines().filter(|l| !l.is_empty()).collect();
+        run(provider, &lines)
+    }
+
+    #[test]
+    fn a_recorded_claude_answer_reads_the_same() {
+        let s = replay(Provider::Claude, include_str!("fixtures/claude.jsonl"));
+        assert_eq!(
+            summary(&s),
+            ["tool:Read:{\"file_path\":\"catatan.txt\"}:done", "text:Isi file catatan.txt adalah satu baris berisi kata sandi: \"mangga\"."]
+        );
+        assert_eq!(s.cli_id.as_deref(), Some("claude-session"));
+        assert_eq!(s.commands, ["compact", "context"]);
+        assert!(s.usage_seen && s.context_tokens > 0);
+    }
+
+    #[test]
+    fn a_recorded_antigravity_answer_reads_the_same() {
+        let s = replay(Provider::Agy, include_str!("fixtures/agy.jsonl"));
+        assert_eq!(
+            summary(&s),
+            ["tool:read_file:{\"Path\":\"catatan.txt\"}:done", "text:Isi file catatan.txt adalah \"Kata sandinya: mangga\".\n"]
+        );
+        assert_eq!(s.cli_id.as_deref(), Some("agy-conversation"));
+        assert!(s.usage_seen && s.context_tokens > 0);
+    }
+
     // ─── characterization: what each CLI is started with today ───────────────
 
     fn request(provider: &str) -> SendRequest {

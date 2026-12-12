@@ -1,0 +1,15 @@
+{"event": "init", "conversation_id": "agy-conversation"}
+{"event": "step_update", "step_update": {"step_type": "user_input", "state": "DONE", "step_index": 0}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "step_index": 1}}
+{"event": "step_update", "step_update": {"step_type": "tool", "state": "ACTIVE", "step_index": 2, "tool_name": "read_file", "tool_info": {"parameters": {"Path": "catatan.txt"}}}}
+{"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "step_index": 2, "tool_name": "read_file", "tool_info": {"parameters": {"Path": "catatan.txt"}}}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "step_index": 3, "text_delta": "Isi fi"}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "step_index": 3, "text_delta": "le cat"}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "step_index": 3, "text_delta": "atan.t"}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "step_index": 3, "text_delta": "xt ada"}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "step_index": 3, "text_delta": "lah \"K"}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "step_index": 3, "text_delta": "ata sa"}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "step_index": 3, "text_delta": "ndinya"}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "ACTIVE", "step_index": 3, "text_delta": ": mang"}}
+{"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "step_index": 3, "text_delta": "ga\".\n"}}
+{"event": "result", "result": {"status": "SUCCESS", "response": "Isi file catatan.txt adalah \"Kata sandinya: mangga\".\n", "conversation_id": "agy-conversation", "usage": {"input_tokens": 18905, "output_tokens": 384}}}
