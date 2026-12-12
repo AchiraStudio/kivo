@@ -2380,7 +2380,7 @@ dependencies = [
 
 [[package]]
 name = "kivo"
-version = "1.9.5"
+version = "1.9.6"
 dependencies = [
  "axum",
  "base64 0.22.1",

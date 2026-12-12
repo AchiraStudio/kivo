@@ -1,4 +1,4 @@
-# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.9.5)
+# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.9.6)
 
 <div align="center">
 
@@ -7,7 +7,7 @@
 **Next-Generation Offline-First Point of Sale & Enterprise Resource Planning**  
 *Engineered with Rust, Tauri 2.0, React 19, SQLite, and Supabase Cloud Sync.*
 
-[![Release](https://img.shields.io/badge/version-1.9.5-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
+[![Release](https://img.shields.io/badge/version-1.9.6-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
 [![Rust](https://img.shields.io/badge/rust-2021%20edition-orange.svg)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/tauri-v2.0-24C8D8.svg)](https://tauri.app/)
 [![React](https://img.shields.io/badge/react-v19-61DAFB.svg)](https://react.dev/)
@@ -158,7 +158,7 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 | **Autentikasi** | `Authorization: Bearer kivo_mcp_...` |
 | **Jangkauan** | Hanya `127.0.0.1` (tidak dapat diakses dari perangkat lain) |
 | **Platform** | Aplikasi desktop (tidak aktif di Android/iOS) |
-| **Jumlah tool** | 59 tool, dengan anotasi *read-only* / *destructive* |
+| **Jumlah tool** | 61 tool, dengan anotasi *read-only* / *destructive* |
 | **Panduan untuk agen AI** | Dikirim otomatis pada `initialize` (field `instructions`) dan tersedia sebagai resource `kivo://docs/instructions` |
 
 ### Cara Menghubungkan
