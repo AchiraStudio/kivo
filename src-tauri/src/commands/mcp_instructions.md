@@ -41,6 +41,6 @@ also readable as the resource `kivo://docs/instructions`.
 - `delete_item` is a soft delete (deactivates). `delete_category` / `delete_brand` fail if
   in use; they never delete items.
 - Owner/sysadmin/user-admin, cloud-config and database-reset operations are blocked over MCP.
-- Large listings: prefer `per_page` ≤ 100 and `fields`. Counts come back in `total`.
+- Large listings: there are no row or character caps; omit `per_page`/`limit` (or pass `0`) to get all rows, or pass `per_page`/`limit`/`fields` when you only want a subset. Counts come back in `total`.
 - Write tools trigger a UI refresh; there is no need to poll.
 - There is no `update_purchase_order`: cancel (`cancel_purchase_order`) and recreate instead.

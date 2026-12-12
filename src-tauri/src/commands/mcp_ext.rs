@@ -15,9 +15,6 @@ use crate::AppState;
 /// Usage guide returned in `initialize.instructions` and as a resource.
 pub const INSTRUCTIONS: &str = include_str!("./mcp_instructions.md");
 
-const MAX_BATCH: usize = 5000;
-const PREVIEW_ROWS: usize = 200;
-
 const WRITE_TOOLS: &[&str] = &[
     "bulk_update_items",
     "update_category",
@@ -67,8 +64,9 @@ fn state_of(app: &AppHandle) -> tauri::State<'_, AppState> {
     app.state::<AppState>()
 }
 
-fn clamp_limit(args: &Value, default: i64, max: i64) -> i64 {
-    args.get("limit").and_then(|v| v.as_i64()).unwrap_or(default).clamp(1, max)
+/// Optional positive row limit; omitted or <= 0 means no limit (return all rows).
+fn opt_limit(args: &Value) -> Option<usize> {
+    args.get("limit").and_then(|v| v.as_i64()).filter(|&n| n > 0).map(|n| n as usize)
 }
 
 // ─── tool catalogue ───────────────────────────────────────────────────────────
@@ -139,7 +137,7 @@ pub fn definitions() -> Vec<Value> {
             false,
             false,
             json!({
-                "updates": { "type": "array", "description": "Mode 1: per-item patches (max 5000).", "items": { "type": "object", "properties": entry_props, "required": ["item_id"] } },
+                "updates": { "type": "array", "description": "Mode 1: per-item patches (no maximum).", "items": { "type": "object", "properties": entry_props, "required": ["item_id"] } },
                 "adjust": {
                     "type": "object",
                     "description": "Mode 2: rule-based price change.",
@@ -173,8 +171,9 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "get_margin_report",
-            "Profit-margin analysis per item: margin % = (price-cost)/price, markup %. Lists the lowest-margin items first \
-             (negative = selling below cost). Optional target_margin_pct returns the price needed to reach it.",
+            "Profit-margin analysis per item: margin % = (price-cost)/price, markup %. Defaults to lowest margin first \
+             (negative = selling below cost), or sort by price, cost, profit_per_unit, margin_pct, markup_pct, or name. \
+             Optional target_margin_pct returns the price needed to reach it.",
             true,
             false,
             json!({
@@ -184,7 +183,9 @@ pub fn definitions() -> Vec<Value> {
                 "target_margin_pct": { "type": "number", "description": "Also return suggested_price reaching this margin." },
                 "round_to": { "type": "number", "description": "Round suggested prices up to this multiple (default 100)." },
                 "category_name": { "type": "string" },
-                "limit": { "type": "integer", "description": "Default 50, max 500." }
+                "sort_by": { "type": "string", "enum": ["margin_pct", "markup_pct", "price", "cost", "profit_per_unit", "name"], "description": "Field to sort by (default margin_pct)." },
+                "sort_order": { "type": "string", "enum": ["asc", "desc"], "description": "Sort direction (default asc)." },
+                "limit": { "type": "integer", "description": "Optional max rows to return (omit or 0 for all; no maximum)." }
             }),
             &[],
         ),
@@ -198,7 +199,7 @@ pub fn definitions() -> Vec<Value> {
                 "branch_id": { "type": "string" },
                 "lookback_days": { "type": "integer", "description": "Sales window (default 30)." },
                 "target_days": { "type": "integer", "description": "Days of cover to stock up to (default 14)." },
-                "limit": { "type": "integer", "description": "Default 100, max 500." }
+                "limit": { "type": "integer", "description": "Optional max rows to return (omit or 0 for all; no maximum)." }
             }),
             &[],
         ),
@@ -210,7 +211,7 @@ pub fn definitions() -> Vec<Value> {
             json!({
                 "branch_id": { "type": "string" },
                 "days": { "type": "integer", "description": "No sale for this many days (default 90)." },
-                "limit": { "type": "integer", "description": "Default 100, max 500." }
+                "limit": { "type": "integer", "description": "Optional max rows to return (omit or 0 for all; no maximum)." }
             }),
             &[],
         ),
@@ -223,19 +224,19 @@ pub fn definitions() -> Vec<Value> {
                 "branch_id": { "type": "string" },
                 "date_from": { "type": "string", "description": "YYYY-MM-DD" },
                 "date_to": { "type": "string", "description": "YYYY-MM-DD" },
-                "limit": { "type": "integer", "description": "Rows returned (default 50, max 500); class totals always cover all items." }
+                "limit": { "type": "integer", "description": "Optional max rows to return (omit or 0 for all; no maximum); class totals always cover all items." }
             }),
             &["date_from", "date_to"],
         ),
         tool(
             "get_data_quality_report",
             "Audit of catalogue problems: items without price/cost/barcode/category, price below cost, negative stock, duplicate barcodes or names. \
-             Returns a count and a sample of ids for each issue.",
+             Returns a count and matching items for each issue.",
             true,
             false,
             json!({
                 "branch_id": { "type": "string" },
-                "sample_size": { "type": "integer", "description": "Sample rows per issue (default 10, max 100)." }
+                "sample_size": { "type": "integer", "description": "Optional max rows per issue (omit or 0 for all; no maximum)." }
             }),
             &[],
         ),
@@ -890,8 +891,6 @@ fn finish_report(
     notes: Vec<String>,
 ) -> Value {
     let total_changes = changes.len();
-    let truncated = total_changes > PREVIEW_ROWS;
-    let shown: Vec<Value> = changes.into_iter().take(PREVIEW_ROWS).collect();
     json!({
         "mode": mode,
         "dry_run": dry_run,
@@ -903,10 +902,10 @@ fn finish_report(
         "skipped_count": skipped.len(),
         "error_count": errors.len(),
         "changes_total": total_changes,
-        "changes_truncated": truncated,
-        "changes": shown,
-        "skipped": skipped.into_iter().take(PREVIEW_ROWS).collect::<Vec<_>>(),
-        "errors": errors.into_iter().take(PREVIEW_ROWS).collect::<Vec<_>>(),
+        "changes_truncated": false,
+        "changes": changes,
+        "skipped": skipped,
+        "errors": errors,
         "notes": notes
     })
 }
@@ -915,9 +914,6 @@ async fn bulk_updates(pool: &SqlitePool, app: &AppHandle, args: &Value) -> Resul
     let list = args.get("updates").and_then(|v| v.as_array()).ok_or("updates must be an array")?;
     if list.is_empty() {
         return Err("updates is empty".into());
-    }
-    if list.len() > MAX_BATCH {
-        return Err(format!("too many updates ({}); max {} per call", list.len(), MAX_BATCH));
     }
     let dry_run = arg_bool(args, "dry_run").unwrap_or(false);
     let refs: Vec<&Value> = list.iter().collect();
@@ -1051,11 +1047,8 @@ async fn bulk_adjust(pool: &SqlitePool, args: &Value) -> Result<Value, String> {
             return Err("adjust.filter is empty, which would change EVERY active item. Add a filter, or set adjust.filter.all=true to confirm.".into());
         }
     }
-    qb.push(" ORDER BY i.name ASC LIMIT ").push_bind((MAX_BATCH + 1) as i64);
+    qb.push(" ORDER BY i.name ASC");
     let rows = qb.build().fetch_all(pool).await.map_err(|e| e.to_string())?;
-    if rows.len() > MAX_BATCH {
-        return Err(format!("filter matches more than {} items; narrow the filter and run in parts", MAX_BATCH));
-    }
 
     // ── compute ──
     struct Plan {
@@ -1186,7 +1179,21 @@ async fn margin_report(pool: &SqlitePool, args: &Value) -> Result<Value, String>
     if !["avg_hpp", "cost_price"].contains(&basis.as_str()) {
         return Err("basis must be avg_hpp or cost_price".into());
     }
-    let limit = clamp_limit(args, 50, 500) as usize;
+    let sort_by = arg_str(args, "sort_by")
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| "margin_pct".into());
+    if !["margin_pct", "markup_pct", "price", "cost", "profit_per_unit", "name"].contains(&sort_by.as_str()) {
+        return Err("sort_by must be margin_pct, markup_pct, price, cost, profit_per_unit or name".into());
+    }
+    let sort_order = arg_str(args, "sort_order")
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| "asc".into());
+    if !["asc", "desc"].contains(&sort_order.as_str()) {
+        return Err("sort_order must be asc or desc".into());
+    }
+    let limit = opt_limit(args);
     let max_m = arg_f64(args, "max_margin_pct");
     let min_m = arg_f64(args, "min_margin_pct");
     let target_m = arg_f64(args, "target_margin_pct");
@@ -1252,13 +1259,28 @@ async fn margin_report(pool: &SqlitePool, args: &Value) -> Result<Value, String>
         }
         listed.push(row);
     }
+    let desc = sort_order == "desc";
     listed.sort_by(|a, b| {
-        a["margin_pct"].as_f64().partial_cmp(&b["margin_pct"].as_f64()).unwrap_or(std::cmp::Ordering::Equal)
+        let ord = if sort_by == "name" {
+            let na = a["name"].as_str().unwrap_or_default().to_lowercase();
+            let nb = b["name"].as_str().unwrap_or_default().to_lowercase();
+            na.cmp(&nb)
+        } else {
+            let va = a[sort_by.as_str()].as_f64().unwrap_or(0.0);
+            let vb = b[sort_by.as_str()].as_f64().unwrap_or(0.0);
+            va.partial_cmp(&vb).unwrap_or(std::cmp::Ordering::Equal)
+        };
+        let ord = if desc { ord.reverse() } else { ord };
+        ord.then_with(|| a["name"].as_str().unwrap_or_default().cmp(b["name"].as_str().unwrap_or_default()))
     });
     let matched = listed.len();
-    listed.truncate(limit);
+    if let Some(n) = limit {
+        listed.truncate(n);
+    }
     Ok(json!({
         "basis": basis,
+        "sort_by": sort_by,
+        "sort_order": sort_order,
         "summary": {
             "items_total": rows.len(),
             "items_analysed": analysed,
@@ -1274,9 +1296,9 @@ async fn margin_report(pool: &SqlitePool, args: &Value) -> Result<Value, String>
 }
 
 async fn reorder_suggestions(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<Value, String> {
-    let lookback = args.get("lookback_days").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 730);
-    let target_days = args.get("target_days").and_then(|v| v.as_i64()).unwrap_or(14).clamp(1, 365);
-    let limit = clamp_limit(args, 100, 500) as usize;
+    let lookback = args.get("lookback_days").and_then(|v| v.as_i64()).unwrap_or(30).max(1);
+    let target_days = args.get("target_days").and_then(|v| v.as_i64()).unwrap_or(14).max(1);
+    let limit = opt_limit(args);
     let sql = format!(
         "SELECT i.id, i.sku, i.name, i.min_stock, {hpp} AS avg_hpp, {stock} AS stock, \
          COALESCE((SELECT SUM(CASE s3.direction WHEN 'out' THEN s3.qty_change ELSE -s3.qty_change END) FROM stock_ledger s3 \
@@ -1327,7 +1349,9 @@ async fn reorder_suggestions(pool: &SqlitePool, args: &Value, branch_id: &str) -
         ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
     });
     let total_items = out.len();
-    out.truncate(limit);
+    if let Some(n) = limit {
+        out.truncate(n);
+    }
     Ok(json!({
         "branch_id": branch_id, "lookback_days": lookback, "target_days": target_days,
         "summary": { "items_to_reorder": total_items, "estimated_total_cost": round2(total_cost) },
@@ -1336,8 +1360,8 @@ async fn reorder_suggestions(pool: &SqlitePool, args: &Value, branch_id: &str) -
 }
 
 async fn dead_stock(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<Value, String> {
-    let days = args.get("days").and_then(|v| v.as_i64()).unwrap_or(90).clamp(1, 3650);
-    let limit = clamp_limit(args, 100, 500) as usize;
+    let days = args.get("days").and_then(|v| v.as_i64()).unwrap_or(90).max(1);
+    let limit = opt_limit(args);
     let sql = format!(
         "SELECT i.id, i.sku, i.name, {hpp} AS avg_hpp, {stock} AS stock, \
          (SELECT MAX(s4.created_at) FROM stock_ledger s4 WHERE s4.item_id = i.id AND s4.branch_id = ? AND s4.source_type = 'sale') AS last_sale \
@@ -1376,7 +1400,9 @@ async fn dead_stock(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<
     }
     out.sort_by(|a, b| b["capital_tied"].as_f64().partial_cmp(&a["capital_tied"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
     let n = out.len();
-    out.truncate(limit);
+    if let Some(lim) = limit {
+        out.truncate(lim);
+    }
     Ok(json!({
         "branch_id": branch_id, "no_sale_for_days": days,
         "summary": { "dead_items": n, "capital_tied": round2(capital) },
@@ -1387,7 +1413,7 @@ async fn dead_stock(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<
 async fn abc_analysis(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<Value, String> {
     let df = req_str(args, "date_from")?;
     let dt = req_str(args, "date_to")?;
-    let limit = clamp_limit(args, 50, 500) as usize;
+    let limit = opt_limit(args);
     let rows = sqlx::query(
         r#"SELECT i.id, i.sku, i.name, SUM(sl.qty) AS qty, SUM(sl.subtotal) AS revenue,
                   SUM(sl.subtotal - sl.qty * sl.hpp_value) AS profit
@@ -1426,7 +1452,7 @@ async fn abc_analysis(pool: &SqlitePool, args: &Value, branch_id: &str) -> Resul
         e.0 += 1;
         e.1 += rev;
         e.2 += f(r, "profit");
-        if listed.len() < limit {
+        if limit.map_or(true, |n| listed.len() < n) {
             listed.push(json!({
                 "item_id": r.get::<String, _>("id"), "sku": st(r, "sku"), "name": st(r, "name"),
                 "class": class, "qty_sold": round2(f(r, "qty")), "revenue": round2(rev),
@@ -1453,7 +1479,7 @@ async fn abc_analysis(pool: &SqlitePool, args: &Value, branch_id: &str) -> Resul
 }
 
 async fn data_quality(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<Value, String> {
-    let n = args.get("sample_size").and_then(|v| v.as_i64()).unwrap_or(10).clamp(1, 100);
+    let sample_limit = args.get("sample_size").and_then(|v| v.as_i64()).filter(|&n| n > 0);
     let price = BASE_PRICE_SQL;
     let hpp = HPP_SQL;
     let stock = STOCK_BRANCH_SQL;
@@ -1480,7 +1506,10 @@ async fn data_quality(pool: &SqlitePool, args: &Value, branch_id: &str) -> Resul
     let mut issues_total = 0i64;
     for (key, desc, cond, needs_branch) in checks {
         let count_sql = format!("SELECT COUNT(*) FROM items i WHERE i.is_active = 1 AND {}", cond);
-        let sample_sql = format!("SELECT i.id, i.sku, i.name FROM items i WHERE i.is_active = 1 AND {} ORDER BY i.name LIMIT {}", cond, n);
+        let sample_sql = match sample_limit {
+            Some(n) => format!("SELECT i.id, i.sku, i.name FROM items i WHERE i.is_active = 1 AND {} ORDER BY i.name LIMIT {}", cond, n),
+            None => format!("SELECT i.id, i.sku, i.name FROM items i WHERE i.is_active = 1 AND {} ORDER BY i.name", cond),
+        };
         let mut cq = sqlx::query_scalar::<_, i64>(&count_sql);
         let mut sq = sqlx::query(&sample_sql);
         if needs_branch {
@@ -1896,6 +1925,22 @@ mod tests {
         assert_eq!(items[0]["suggested_price"].as_f64().unwrap(), 2900.0); // 2000/0.7 = 2857 -> up to 2900
         let good = items.iter().find(|i| i["name"] == "Good").unwrap();
         assert_eq!(good["margin_pct"].as_f64().unwrap(), 33.33);
+
+        // Sort by selling price descending / ascending.
+        let by_price_desc = margin_report(&pool, &json!({ "sort_by": "price", "sort_order": "desc" })).await.unwrap();
+        let desc_names: Vec<&str> = by_price_desc["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(desc_names, vec!["Loss", "Good"], "1800 before 1500");
+
+        let by_price_asc = margin_report(&pool, &json!({ "sort_by": "price", "sort_order": "asc" })).await.unwrap();
+        let asc_names: Vec<&str> = by_price_asc["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(asc_names, vec!["Good", "Loss"], "1500 before 1800");
+
+        let by_margin_desc = margin_report(&pool, &json!({ "sort_by": "margin_pct", "sort_order": "desc", "limit": 1 })).await.unwrap();
+        assert_eq!(by_margin_desc["items"].as_array().unwrap().len(), 1);
+        assert_eq!(by_margin_desc["items"][0]["name"], "Good");
+
+        assert!(margin_report(&pool, &json!({ "sort_by": "bogus" })).await.is_err());
+        assert!(margin_report(&pool, &json!({ "sort_order": "sideways" })).await.is_err());
     }
 
     #[tokio::test]
@@ -1967,6 +2012,11 @@ mod tests {
         assert_eq!(slim.items[0].price, Some(1500.0));
         let full = crate::commands::items::get_items_page(&pool, None, None, None, true, 1, 25, None, None, true).await.unwrap();
         assert_eq!(full.items[0].image_blob.as_deref(), Some(&[1u8, 2, 3][..]));
+
+        seed_item(&pool, "b", "B-1", "Beta", 500.0, 900.0, 2.0).await;
+        let all = crate::commands::items::get_items_page(&pool, None, None, None, true, 1, 0, None, None, false).await.unwrap();
+        assert_eq!(all.items.len(), 2);
+        assert_eq!(all.total, 2);
     }
     /// Run with: cargo test --lib perf_smoke -- --ignored --nocapture
     #[tokio::test]

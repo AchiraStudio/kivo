@@ -103,10 +103,10 @@ pub async fn get_sales_summary(
         SELECT
             strftime('%Y-%m-%d', s.created_at) AS period_label,
             COUNT(DISTINCT s.id)               AS transaction_count,
-            COALESCE(SUM(s.grand_total), 0)    AS total_revenue,
-            COALESCE(SUM(s.discount_amount), 0) AS total_discount,
-            COALESCE(SUM(sl.line_cogs), 0)     AS total_cogs,
-            COALESCE(SUM(s.grand_total), 0) - COALESCE(SUM(sl.line_cogs), 0) AS gross_profit
+            CAST(COALESCE(SUM(s.grand_total), 0.0) AS REAL)    AS total_revenue,
+            CAST(COALESCE(SUM(s.discount_amount), 0.0) AS REAL) AS total_discount,
+            CAST(COALESCE(SUM(sl.line_cogs), 0.0) AS REAL)     AS total_cogs,
+            CAST(COALESCE(SUM(s.grand_total), 0.0) - COALESCE(SUM(sl.line_cogs), 0.0) AS REAL) AS gross_profit
         FROM sales s
         LEFT JOIN (
             SELECT sale_id, SUM(qty * hpp_value) AS line_cogs
@@ -143,13 +143,13 @@ pub async fn get_top_selling_items(
             i.name                           AS item_name,
             i.sku,
             c.name                           AS category_name,
-            SUM(sl.qty)                      AS qty_sold,
-            SUM(sl.subtotal)                 AS total_revenue,
-            SUM(sl.qty * sl.hpp_value)       AS total_cogs,
+            CAST(COALESCE(SUM(sl.qty), 0.0) AS REAL)                      AS qty_sold,
+            CAST(COALESCE(SUM(sl.subtotal), 0.0) AS REAL)                 AS total_revenue,
+            CAST(COALESCE(SUM(sl.qty * sl.hpp_value), 0.0) AS REAL)       AS total_cogs,
             CASE
                 WHEN SUM(sl.subtotal) > 0
                 THEN ROUND((SUM(sl.subtotal) - SUM(sl.qty * sl.hpp_value)) / SUM(sl.subtotal) * 100, 1)
-                ELSE 0
+                ELSE 0.0
             END                              AS gross_margin
         FROM sale_lines sl
         JOIN sales s ON sl.sale_id = s.id
@@ -185,7 +185,7 @@ pub async fn get_sales_by_payment_method(
         SELECT
             sp.method,
             COUNT(DISTINCT sp.sale_id) AS transaction_count,
-            SUM(sp.amount)             AS total_amount
+            CAST(COALESCE(SUM(sp.amount), 0.0) AS REAL) AS total_amount
         FROM sale_payments sp
         JOIN sales s ON sp.sale_id = s.id
         WHERE s.branch_id = ?
@@ -216,7 +216,7 @@ const STOCK_VALUATION_SQL: &str = r#"
                 CASE sl.direction
                     WHEN 'in'  THEN  sl.qty_change
                     WHEN 'out' THEN -sl.qty_change
-                    ELSE 0
+                    ELSE 0.0
                 END
             ), 0.0) AS REAL)                AS current_qty,
             CAST(COALESCE(
@@ -230,7 +230,7 @@ const STOCK_VALUATION_SQL: &str = r#"
                 CASE sl.direction
                     WHEN 'in'  THEN  sl.qty_change
                     WHEN 'out' THEN -sl.qty_change
-                    ELSE 0
+                    ELSE 0.0
                 END
             ), 0.0) * COALESCE(
                 (SELECT sl3.hpp_value
@@ -280,7 +280,7 @@ pub async fn get_expiring_items(
             (SELECT name FROM categories WHERE id = i.category_id) AS category_name,
             sl.batch_no,
             sl.expiry_date,
-            SUM(sl.qty_change)              AS qty,
+            CAST(COALESCE(SUM(sl.qty_change), 0.0) AS REAL) AS qty,
             CAST(julianday(sl.expiry_date) - julianday('now') AS INTEGER) AS days_left
         FROM stock_ledger sl
         JOIN items i ON sl.item_id = i.id
@@ -315,8 +315,8 @@ pub async fn get_outstanding_payables(
             s.name                                         AS supplier_name,
             p.invoice_no,
             p.total_amount,
-            COALESCE(SUM(pp.amount), 0)                    AS paid_amount,
-            p.total_amount - COALESCE(SUM(pp.amount), 0)  AS balance,
+            CAST(COALESCE(SUM(pp.amount), 0.0) AS REAL)                    AS paid_amount,
+            CAST(COALESCE(p.total_amount, 0.0) - COALESCE(SUM(pp.amount), 0.0) AS REAL) AS balance,
             p.created_at
         FROM purchases p
         JOIN suppliers s ON p.supplier_id = s.id
@@ -347,8 +347,8 @@ pub async fn get_purchase_summary(
         SELECT
             s.name                        AS supplier_name,
             COUNT(p.id)                   AS purchase_count,
-            SUM(p.total_amount)           AS total_amount,
-            COALESCE(SUM(pp.paid), 0)     AS paid_amount
+            CAST(COALESCE(SUM(p.total_amount), 0.0) AS REAL) AS total_amount,
+            CAST(COALESCE(SUM(pp.paid), 0.0) AS REAL)     AS paid_amount
         FROM purchases p
         JOIN suppliers s ON p.supplier_id = s.id
         LEFT JOIN (
@@ -385,7 +385,7 @@ pub async fn get_customer_report(
             COALESCE(c.name, 'Pelanggan Umum') AS customer_name,
             COALESCE(c.customer_tier, 'regular') AS customer_tier,
             COUNT(s.id)                        AS transaction_count,
-            SUM(s.grand_total)                 AS total_spent
+            CAST(COALESCE(SUM(s.grand_total), 0.0) AS REAL) AS total_spent
         FROM sales s
         LEFT JOIN customers c ON s.customer_id = c.id
         WHERE s.branch_id = ?

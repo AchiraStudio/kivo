@@ -612,6 +612,35 @@ struct Launch {
     secret_file: Option<PathBuf>,
 }
 
+fn claude_read_rule(dir: &Path, tail: &str) -> String {
+    let norm = dir.to_string_lossy().replace('\\', "/").replace(':', "");
+    let base = norm.trim_start_matches('/').trim_end_matches('/');
+    if tail.is_empty() {
+        format!("Read(//{}/**)", base)
+    } else {
+        format!("Read(//{}/{})", base, tail)
+    }
+}
+
+/// Built-in tools and allow-rules passed to Claude Code: Kivo MCP, optional web search, and
+/// `Read` scoped to Claude's own spilled tool-results and the chat's attached files folder.
+/// Shell and file-writing tools are never enabled.
+fn claude_tool_rules(web: bool, home: Option<&Path>, attach_dir: Option<&Path>) -> (Vec<&'static str>, Vec<String>) {
+    let mut tools: Vec<&'static str> = vec!["Read"];
+    let mut allowed = vec!["mcp__kivo".to_string()];
+    if web {
+        tools.extend(["WebSearch", "WebFetch"]);
+        allowed.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
+    }
+    if let Some(home) = home {
+        allowed.push(claude_read_rule(&home.join(".claude").join("projects"), "**/tool-results/**"));
+    }
+    if let Some(folder) = attach_dir {
+        allowed.push(claude_read_rule(folder, ""));
+    }
+    (tools, allowed)
+}
+
 fn claude_launch(
     app: &AppHandle,
     path: &Path,
@@ -636,17 +665,9 @@ fn claude_launch(
         .arg(&config);
     let blocked: Vec<String> = req.blocked_tools().iter().map(|t| format!("mcp__kivo__{}", t)).collect();
     {
-        let mut tools: Vec<&str> = Vec::new();
-        let mut allowed = vec!["mcp__kivo".to_string()];
-        if req.web {
-            tools.extend(["WebSearch", "WebFetch"]);
-            allowed.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
-        }
-        // Attached files can be opened, and only the folder they were saved in.
-        if let Some(folder) = files.first().and_then(|f| f.path.parent()) {
-            tools.push("Read");
-            allowed.push(format!("Read(//{}/**)", folder.to_string_lossy().replace('\\', "/").replace(':', "")));
-        }
+        let home = app.path().home_dir().ok();
+        let attach_dir = files.first().and_then(|f| f.path.parent());
+        let (tools, allowed) = claude_tool_rules(req.web, home.as_deref(), attach_dir);
         cmd.args(["--tools", &tools.join(",")])
             .args(["--allowedTools", &allowed.join(",")])
             .args(["--permission-mode", "dontAsk"])
@@ -743,12 +764,14 @@ fn other_agy_servers(app: &AppHandle) -> Vec<String> {
 
 fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str], read_dirs: &[String]) -> Value {
     let mut allow = vec!["mcp(kivo/*)".to_string()];
-    // Only the folders of this message's attachments; reading anything else stays denied below.
+    // Allow reading spilled tool outputs (agy's brain folder) and this message's attachments.
+    // Note: agy evaluates Deny > Ask > Allow, so `read_file(*)` must NOT be in `deny` (otherwise
+    // it overrides every `read_file(...)` allow rule and blocks both attachments and large tool results).
     for dir in read_dirs {
         allow.push(format!("read_file({}/*)", dir));
     }
     let mut deny: Vec<String> = blocked_tools.iter().map(|t| format!("mcp(kivo/{})", t)).collect();
-    deny.extend(["command(*)", "write_file(*)", "read_file(*)", "execute_url(*)"].map(String::from));
+    deny.extend(["command(*)", "write_file(*)", "execute_url(*)"].map(String::from));
     deny.extend(other_servers.iter().map(|s| format!("mcp({}/*)", s)));
     if web {
         allow.push("read_url(*)".into());
@@ -787,6 +810,11 @@ async fn agy_launch(
             }
         }
     };
+    // Let agy read its own spilled tool-output files saved under ~/.gemini/antigravity-cli/brain.
+    if let Ok(home) = app.path().home_dir() {
+        add_dir(Some(&home.join(".gemini").join("antigravity-cli").join("brain")));
+        add_dir(Some(&home.join(".gemini").join("antigravity").join("brain")));
+    }
     add_dir(images.first().and_then(|i| i.path.parent()));
     add_dir(files.first().and_then(|f| f.path.parent()));
     // agy takes the message on the command line, which Windows caps near 32k characters: a long one goes in a file.
@@ -1728,13 +1756,35 @@ mod tests {
     }
 
     #[test]
-    fn agy_never_gets_shell_or_files() {
-        let locked = agy_permissions(false, &["blender".into()], &["add_item"], &[])["permissions"]["deny"].to_string();
-        for rule in ["command(*)", "write_file(*)", "read_file(*)", "read_url(*)", "mcp(blender/*)", "mcp(kivo/add_item)"] {
-            assert!(locked.contains(rule), "missing {}", rule);
+    fn agy_never_gets_shell_or_file_writes_but_can_read_allowed_dirs() {
+        let perms = agy_permissions(
+            false,
+            &["blender".into()],
+            &["add_item"],
+            &["C:/Users/demo/.gemini/antigravity-cli/brain".into()],
+        );
+        let deny = perms["permissions"]["deny"].to_string();
+        let allow = perms["permissions"]["allow"].to_string();
+        for rule in ["command(*)", "write_file(*)", "execute_url(*)", "read_url(*)", "mcp(blender/*)", "mcp(kivo/add_item)"] {
+            assert!(deny.contains(rule), "missing deny {}", rule);
         }
+        assert!(!deny.contains("read_file(*)"), "wildcard read_file deny overrides allow rules in agy");
+        assert!(allow.contains("read_file(C:/Users/demo/.gemini/antigravity-cli/brain/*)"));
         let web = agy_permissions(true, &[], &[], &[])["permissions"]["deny"].to_string();
         assert!(web.contains("command(*)") && !web.contains("read_url(*)"));
+    }
+
+    #[test]
+    fn claude_allows_reading_tool_results_and_attachments_without_shell() {
+        let (tools, allowed) = claude_tool_rules(
+            false,
+            Some(Path::new(r"C:\Users\demo")),
+            Some(Path::new(r"C:\Users\demo\AppData\Roaming\kivo\ai\files\s1")),
+        );
+        assert_eq!(tools, ["Read"]);
+        assert!(allowed.contains(&"mcp__kivo".to_string()));
+        assert!(allowed.contains(&"Read(//C/Users/demo/.claude/projects/**/tool-results/**)".to_string()));
+        assert!(allowed.contains(&"Read(//C/Users/demo/AppData/Roaming/kivo/ai/files/s1/**)".to_string()));
     }
 
     #[test]

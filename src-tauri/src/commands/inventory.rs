@@ -21,13 +21,13 @@ pub async fn get_stock_overview(
             c.name        AS category_name,
             iu.id         AS unit_id,
             iu.unit_name,
-            COALESCE(SUM(
+            CAST(COALESCE(SUM(
                 CASE sl.direction
                     WHEN 'in'  THEN  sl.qty_change
                     WHEN 'out' THEN -sl.qty_change
                     ELSE 0.0
                 END
-            ), 0.0) AS current_qty,
+            ), 0.0) AS REAL) AS current_qty,
             EXISTS(SELECT 1 FROM stock_ledger WHERE item_id = i.id) AS has_ledger_entries
         FROM items i
         LEFT JOIN item_units  iu ON iu.item_id = i.id AND iu.is_base = 1

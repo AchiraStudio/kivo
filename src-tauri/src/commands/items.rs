@@ -50,8 +50,8 @@ pub async fn get_items_page(
     include_image: bool,
 ) -> Result<PaginatedItems, String> {
     let page = page.max(1);
-    let per_page = per_page.max(1);
-    let offset = (page - 1) * per_page;
+    let unlimited = per_page <= 0;
+    let offset = if unlimited { 0 } else { (page - 1) * per_page };
 
     // Base queries
     let mut query_str = String::from(
@@ -115,10 +115,14 @@ pub async fn get_items_page(
         _ => format!("ORDER BY name {}", order_dir),
     };
 
-    query_str.push_str(&format!(
-        " {} LIMIT {} OFFSET {}",
-        order_clause, per_page, offset
-    ));
+    if unlimited {
+        query_str.push_str(&format!(" {}", order_clause));
+    } else {
+        query_str.push_str(&format!(
+            " {} LIMIT {} OFFSET {}",
+            order_clause, per_page, offset
+        ));
+    }
 
     // Build the execution queries dynamically
     let mut query = sqlx::query_as::<_, Item>(&query_str);
@@ -160,20 +164,21 @@ pub async fn get_items_page(
 
     if !items.is_empty() {
         let item_ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        let placeholders = item_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let tiers_query_str = format!(
-            "SELECT * FROM item_price_tiers WHERE item_id IN ({}) ORDER BY tier_level ASC",
-            placeholders
-        );
-        let mut tiers_query = sqlx::query_as::<_, crate::db::models::item::ItemPriceTier>(&tiers_query_str);
-        for id in &item_ids {
-            tiers_query = tiers_query.bind(id);
-        }
-        let all_tiers = tiers_query.fetch_all(pool).await.unwrap_or_default();
-
         let mut tiers_map: std::collections::HashMap<String, Vec<crate::db::models::item::ItemPriceTier>> = std::collections::HashMap::new();
-        for tier in all_tiers {
-            tiers_map.entry(tier.item_id.clone()).or_default().push(tier);
+        // Chunk IN (...) binds so huge catalogues never exceed SQLite's bind-variable limit.
+        for chunk in item_ids.chunks(500) {
+            let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let tiers_query_str = format!(
+                "SELECT * FROM item_price_tiers WHERE item_id IN ({}) ORDER BY tier_level ASC",
+                placeholders
+            );
+            let mut tiers_query = sqlx::query_as::<_, crate::db::models::item::ItemPriceTier>(&tiers_query_str);
+            for id in chunk {
+                tiers_query = tiers_query.bind(id);
+            }
+            for tier in tiers_query.fetch_all(pool).await.unwrap_or_default() {
+                tiers_map.entry(tier.item_id.clone()).or_default().push(tier);
+            }
         }
 
         for item in items.iter_mut() {
@@ -187,8 +192,8 @@ pub async fn get_items_page(
     Ok(PaginatedItems {
         items,
         total,
-        page,
-        per_page,
+        page: if unlimited { 1 } else { page },
+        per_page: if unlimited { total } else { per_page },
     })
 }
 #[tauri::command]

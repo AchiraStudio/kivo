@@ -291,54 +291,12 @@ fn check_bearer_auth(headers: &HeaderMap, expected_token: &str) -> bool {
     provided.trim() == expected_token
 }
 
-/// A tool answer longer than this is cut down to its first rows. The assistants' own CLIs write a long answer to a
-/// file instead of showing it, and Kivo does not let them read arbitrary files, so the answer was lost.
-const MAX_RESULT_CHARS: usize = 20_000;
-
-/// Keep the first rows of the longest list in `result` so that it serializes within `max` characters, and say how
-/// many rows were left out so the assistant can ask for the rest (a page, a filter, fewer fields).
-fn fit_result(result: Value, max: usize) -> Value {
-    let size = |v: &Value| serde_json::to_string(v).map(|t| t.len()).unwrap_or(0);
-    if size(&result) <= max {
-        return result;
-    }
-    let (mut wrapper, key) = match result {
-        Value::Array(rows) => (json!({ "rows": rows }), "rows".to_string()),
-        Value::Object(map) => {
-            let longest = map.iter().filter(|(_, v)| v.is_array()).max_by_key(|(_, v)| size(v)).map(|(k, _)| k.clone());
-            match longest {
-                Some(k) => (Value::Object(map), k),
-                None => return Value::Object(map),
-            }
-        }
-        other => return other,
-    };
-    let rows = wrapper[&key].as_array().cloned().unwrap_or_default();
-    let total = rows.len();
-    let (mut low, mut high) = (0usize, total);
-    while low < high {
-        let mid = (low + high + 1) / 2;
-        wrapper[&key] = Value::Array(rows[..mid].to_vec());
-        wrapper["truncated"] = json!({ "list": key, "shown": mid, "total": total, "note": "x".repeat(200) });
-        if size(&wrapper) <= max { low = mid } else { high = mid - 1 }
-    }
-    wrapper[&key] = Value::Array(rows[..low].to_vec());
-    wrapper["truncated"] = json!({
-        "list": key,
-        "shown": low,
-        "total": total,
-        "note": format!("Only the first {} of {} rows fit. Ask for the rest with a smaller page, a filter, or fewer fields.", low, total)
-    });
-    wrapper
-}
-
 /// The body of a successful `tools/call` answer.
 ///
 /// `structuredContent` has to be a JSON object (MCP spec). Clients such as Claude Code reject a bare list, which made
 /// every tool that returns one (categories, brands...) look broken, so lists travel as text only. Large payloads are
-/// sent once as text rather than twice.
+/// sent once as text rather than twice, without truncating any rows.
 fn tool_result_body(result: Value) -> Value {
-    let result = fit_result(result, MAX_RESULT_CHARS);
     // Compact JSON: pretty-printing inflates big listings ~30% for no reader benefit.
     let text = serde_json::to_string(&result).unwrap_or_else(|_| result.to_string());
     if text.len() > 32 * 1024 || !result.is_object() {
@@ -686,15 +644,15 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         // ─── INVENTORY & ITEMS ────────────────────────────────────────
         json!({
             "name": "search_items",
-            "description": "Search products by name, SKU, barcode or generic name. Returns item IDs, base_unit_id, prices, stock and `total`. Images are never included. By default each item is a short summary (id, sku, name, category, prices, stock, base unit); pass `fields` for other columns, e.g. barcode, brand_id, price_tiers or notes. For the most expensive or cheapest items use sort_by=price with sort_order=desc or asc and a small per_page.",
+            "description": "Search products by name, SKU, barcode or generic name. Returns all item fields (except image_blob), base_unit_id, prices, stock and `total`. Optionally pass `fields` to select specific columns, or `per_page` & `page` to paginate (omit `per_page` or pass 0 for all matching items; no maximum). For the most expensive or cheapest items use sort_by=price with sort_order=desc or asc.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "search": { "type": "string", "description": "Search query (name, SKU, barcode, generic name)" },
                     "page": { "type": "integer", "description": "Page number (default 1)" },
-                    "per_page": { "type": "integer", "description": "Results per page (default 25, max 100)" },
-                    "fields": { "type": "array", "items": { "type": "string" }, "description": "Only return these fields per item, e.g. [\"id\",\"sku\",\"name\",\"price\",\"current_stock\"]. Omit for the short default summary." },
+                    "per_page": { "type": "integer", "description": "Optional results per page (no maximum; omit or 0 for all matching items)" },
+                    "fields": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to return per item, e.g. [\"id\",\"sku\",\"name\",\"price\",\"current_stock\"]. Omit for all fields." },
                     "category_name": { "type": "string", "description": "Only items in this category" },
                     "brand_name": { "type": "string", "description": "Only items of this brand" },
                     "sort_by": { "type": "string", "enum": ["name", "sku", "price", "category"], "description": "Default name" },
@@ -1007,7 +965,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "branch_id": { "type": "string" },
-                    "limit": { "type": "integer", "description": "Max transactions to return (default 20)" }
+                    "limit": { "type": "integer", "description": "Optional max transactions to return (omit or 0 for all)" }
                 }
             }
         }),
@@ -1035,7 +993,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "branch_id": { "type": "string" },
                     "date_from": { "type": "string" },
                     "date_to": { "type": "string" },
-                    "limit": { "type": "integer" }
+                    "limit": { "type": "integer", "description": "Optional max items to return (omit or 0 for all)" }
                 },
                 "required": ["date_from", "date_to"]
             }
@@ -1391,12 +1349,6 @@ const ITEM_FIELDS: [&str; 26] = [
     "price", "base_unit_id", "base_unit_name", "avg_hpp", "current_stock", "price_tiers",
 ];
 
-/// What `search_items` returns per item when the caller does not pick `fields`.
-const DEFAULT_ITEM_FIELDS: [&str; 13] = [
-    "id", "sku", "name", "category_name", "price", "wholesale_price", "cost_price", "avg_hpp", "current_stock", "min_stock",
-    "base_unit_id", "base_unit_name", "is_active",
-];
-
 async fn named_id(pool: &SqlitePool, table: &str, name: &str) -> Result<String, String> {
     let sql = format!("SELECT id FROM {} WHERE UPPER(name) = UPPER(?) LIMIT 1", table);
     sqlx::query_scalar::<_, String>(&sql)
@@ -1410,9 +1362,8 @@ async fn named_id(pool: &SqlitePool, table: &str, name: &str) -> Result<String, 
 async fn search_items_tool(ctx: &McpHttpContext, args: &Value) -> Result<Value, String> {
     let search = args.get("search").and_then(|v| v.as_str()).map(|s| s.to_string());
     let page = args.get("page").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
-    let per_page = args.get("per_page").and_then(|v| v.as_i64()).unwrap_or(25).clamp(1, 100);
+    let per_page = args.get("per_page").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
 
-    // Without `fields` an item row is a short summary; every column of 100 items is far more than anyone reads.
     let fields: Option<Vec<String>> = match args.get("fields") {
         Some(Value::Array(a)) if !a.is_empty() => {
             let mut out = Vec::new();
@@ -1425,7 +1376,7 @@ async fn search_items_tool(ctx: &McpHttpContext, args: &Value) -> Result<Value, 
             }
             Some(out)
         }
-        _ => Some(DEFAULT_ITEM_FIELDS.iter().map(|f| f.to_string()).collect()),
+        _ => None,
     };
 
     let named = |key: &str| args.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string());
@@ -1465,7 +1416,7 @@ async fn search_items_tool(ctx: &McpHttpContext, args: &Value) -> Result<Value, 
             }
         }
     }
-    v["total_pages"] = json!((total + per_page - 1) / per_page);
+    v["total_pages"] = json!(if per_page <= 0 { 1 } else { (total + per_page - 1) / per_page });
     Ok(v)
 }
 
@@ -1683,9 +1634,10 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
             Ok(serde_json::to_value(res).unwrap_or_default())
         }
         "get_sales" => {
-            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
             let mut sales = crate::commands::sales::get_sales(branch_id, None, state).await?;
-            sales.truncate(limit);
+            if let Some(limit) = args.get("limit").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
+                sales.truncate(limit as usize);
+            }
             Ok(serde_json::to_value(sales).unwrap_or_default())
         }
         "get_sales_summary" => {
@@ -1697,7 +1649,8 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
         "get_top_selling_items" => {
             let df = args.get("date_from").and_then(|v| v.as_str()).ok_or("date_from is required")?.to_string();
             let dt = args.get("date_to").and_then(|v| v.as_str()).ok_or("date_to is required")?.to_string();
-            let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10);
+            // SQLite treats LIMIT -1 as unlimited.
+            let limit = args.get("limit").and_then(|v| v.as_i64()).filter(|&n| n > 0).unwrap_or(-1);
             let res = crate::commands::reports::get_top_selling_items(branch_id, df, dt, limit, state).await?;
             Ok(serde_json::to_value(res).unwrap_or_default())
         }
@@ -1914,21 +1867,14 @@ mod tests {
     }
 
     #[test]
-    fn a_long_answer_keeps_its_first_rows_and_says_what_was_left_out() {
+    fn a_long_answer_is_never_truncated() {
         let rows: Vec<Value> = (0..500).map(|i| json!({ "id": i, "name": "x".repeat(50) })).collect();
-        let cut = fit_result(json!({ "items": rows, "total": 500 }), 5_000);
-        assert!(serde_json::to_string(&cut).unwrap().len() <= 5_000);
-        let shown = cut["truncated"]["shown"].as_u64().unwrap();
-        assert!(shown > 0 && shown < 500);
-        assert_eq!(cut["items"].as_array().unwrap().len() as u64, shown);
-        assert_eq!(cut["total"], 500);
-        let small = json!({ "items": [1, 2] });
-        assert_eq!(fit_result(small.clone(), 5_000), small);
-        assert!(fit_result(json!(rows_of(500)), 5_000)["rows"].is_array());
-    }
-
-    fn rows_of(n: usize) -> Vec<Value> {
-        (0..n).map(|i| json!({ "id": i, "name": "x".repeat(50) })).collect()
+        let body = tool_result_body(json!({ "items": rows, "total": 500 }));
+        let text = body["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["items"].as_array().unwrap().len(), 500);
+        assert!(parsed.get("truncated").is_none());
+        assert_eq!(parsed["total"], 500);
     }
 
     #[test]
