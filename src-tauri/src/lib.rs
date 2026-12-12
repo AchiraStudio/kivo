@@ -350,6 +350,11 @@ pub fn run() {
             commands::mcp::regenerate_mcp_token,
             commands::mcp::list_mcp_tools,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                commands::agent::stop_all_runs();
+            }
+        });
 }

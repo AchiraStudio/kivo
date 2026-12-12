@@ -986,6 +986,8 @@ export interface McpStatus {
   tool_count: number;
   last_call_at?: string | null;
   total_calls: number;
+  /** Why it could not start; empty when fine. */
+  error?: string;
 }
 
 export const getMcpStatus = async (): Promise<McpStatus> => invoke('get_mcp_status');

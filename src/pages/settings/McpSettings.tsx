@@ -63,7 +63,11 @@ export default function McpSettings() {
     try {
       const next = await setMcpEnabled(!status.running);
       setStatus(next);
-      toast.success(next.running ? 'MCP Server diaktifkan.' : 'MCP Server dimatikan.');
+      if (!status.running && !next.running) {
+        toast.error('MCP Server belum bisa dinyalakan', next.error || undefined);
+      } else {
+        toast.success(next.running ? 'MCP Server diaktifkan.' : 'MCP Server dimatikan.');
+      }
     } catch (e: any) {
       toast.error(`Gagal mengubah status MCP: ${e?.message || e}`);
     } finally {
@@ -163,6 +167,10 @@ export default function McpSettings() {
             </Button>
           </div>
         </div>
+
+        {status && !status.running && status.error && (
+          <p className="text-xs text-danger bg-danger-soft rounded-lg px-3 py-2 break-words" role="alert">{status.error}</p>
+        )}
 
         {status && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-line">

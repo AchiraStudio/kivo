@@ -210,6 +210,14 @@ fn is_running(id: &str) -> bool {
 }
 
 /// Kill the CLI and everything it started (npm installs run it behind a `.cmd` wrapper).
+/// Stop every assistant run still going. Called when Kivo closes, so no CLI process outlives it.
+pub(crate) fn stop_all_runs() {
+    let pids: Vec<u32> = RUNNING.lock().map(|r| r.values().map(|run| run.pid).collect()).unwrap_or_default();
+    for pid in pids {
+        kill_tree(pid);
+    }
+}
+
 pub(crate) fn kill_tree(pid: u32) {
     if pid == 0 {
         return;

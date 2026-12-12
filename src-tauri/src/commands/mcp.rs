@@ -36,10 +36,13 @@ pub struct McpStatus {
     pub tool_count: usize,
     pub last_call_at: Option<String>,
     pub total_calls: u64,
+    /// Why the server is not running, when it could not start. Empty otherwise.
+    pub error: String,
 }
 
 struct McpRuntimeState {
     running: bool,
+    error: String,
     port: u16,
     token: String,
     /// Second token, new on every launch, that can only call read tools. Used by Kivo AI.
@@ -52,6 +55,7 @@ struct McpRuntimeState {
 lazy_static! {
     static ref MCP_RUNTIME: Arc<RwLock<McpRuntimeState>> = Arc::new(RwLock::new(McpRuntimeState {
         running: false,
+        error: String::new(),
         port: DEFAULT_MCP_PORT,
         token: String::new(),
         read_only_token: format!("kivo_ro_{}", Uuid::new_v4().simple()),
@@ -157,6 +161,42 @@ async fn is_mcp_enabled_in_db(pool: &SqlitePool) -> bool {
     }
 }
 
+/// Ports tried when the usual one stays taken.
+const FALLBACK_PORTS: std::ops::Range<u16> = 3710..3730;
+/// A Kivo that was just updated or restarted may still be closing: wait for its port a few seconds.
+const BIND_TRIES: u32 = 10;
+const BIND_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Listen on `port`. When something else keeps it (typically the previous Kivo that has not finished closing),
+/// retry for a few seconds, then take the first free port of `fallback`. Returns the listener and its port.
+async fn bind_with_fallback(
+    port: u16,
+    tries: u32,
+    wait: std::time::Duration,
+    fallback: std::ops::Range<u16>,
+) -> Result<(tokio::net::TcpListener, u16), String> {
+    let mut last = String::new();
+    for attempt in 0..tries.max(1) {
+        match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => return Ok((listener, port)),
+            Err(e) => last = e.to_string(),
+        }
+        if attempt + 1 < tries {
+            tokio::time::sleep(wait).await;
+        }
+    }
+    for other in fallback {
+        if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", other)).await {
+            eprintln!("⚠️ [MCP] Port {} is taken ({}); using {} instead", port, last, other);
+            return Ok((listener, other));
+        }
+    }
+    Err(format!(
+        "Port {} dipakai program lain (biasanya Kivo lama yang belum tertutup) dan tidak ada port cadangan yang bebas. Tutup semua Kivo lewat Task Manager lalu coba lagi. Detail: {}",
+        port, last
+    ))
+}
+
 pub async fn start_mcp_server(pool: SqlitePool, app_handle: AppHandle, port: u16) {
     let token = ensure_mcp_token(&pool).await;
     if !is_mcp_enabled_in_db(&pool).await {
@@ -190,13 +230,14 @@ pub async fn start_mcp_server(pool: SqlitePool, app_handle: AppHandle, port: u16
         .layer(cors)
         .with_state(ctx);
 
-    let addr = format!("127.0.0.1:{}", port);
-    match tokio::net::TcpListener::bind(&addr).await {
-        Ok(listener) => {
+    match bind_with_fallback(port, BIND_TRIES, BIND_WAIT, FALLBACK_PORTS).await {
+        Ok((listener, port)) => {
+            let addr = format!("127.0.0.1:{}", port);
             let (tx, rx) = tokio::sync::oneshot::channel::<()>();
             {
                 let mut rt = MCP_RUNTIME.write().await;
                 rt.running = true;
+                rt.error.clear();
                 rt.port = port;
                 rt.token = token;
                 rt.shutdown_tx = Some(tx);
@@ -216,9 +257,10 @@ pub async fn start_mcp_server(pool: SqlitePool, app_handle: AppHandle, port: u16
             });
         }
         Err(e) => {
-            eprintln!("⚠️ [MCP] Could not bind {}: {}", addr, e);
+            eprintln!("⚠️ [MCP] Could not start: {}", e);
             let mut rt = MCP_RUNTIME.write().await;
             rt.running = false;
+            rt.error = e;
             rt.port = port;
             rt.token = token;
         }
@@ -1737,6 +1779,7 @@ pub async fn get_mcp_status(state: State<'_, AppState>) -> Result<McpStatus, Str
         tool_count: mcp_tool_definitions().len(),
         last_call_at: rt.last_call_at.clone(),
         total_calls: rt.total_calls,
+        error: rt.error.clone(),
     })
 }
 
@@ -1788,6 +1831,23 @@ pub async fn list_mcp_tools() -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_taken_port_falls_back_to_a_free_one_and_reports_when_none_is_left() {
+        let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = blocker.local_addr().unwrap().port();
+        let wait = std::time::Duration::from_millis(1);
+
+        let (_listener, got) = bind_with_fallback(taken, 3, wait, 47900..47910).await.unwrap();
+        assert_ne!(got, taken);
+        assert!((47900..47910).contains(&got));
+
+        let (_free, same) = bind_with_fallback(47921, 2, wait, 47900..47910).await.unwrap();
+        assert_eq!(same, 47921);
+
+        let none = bind_with_fallback(taken, 2, wait, taken..taken).await;
+        assert!(none.err().unwrap().contains("dipakai program lain"));
+    }
 
     #[test]
     fn a_list_result_is_sent_as_text_only_and_an_object_keeps_its_structure() {
