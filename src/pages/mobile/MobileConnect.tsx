@@ -6,7 +6,7 @@ import BarcodeCameraModal from '../../components/ui/BarcodeCameraModal';
 import { toast } from '../../components/ui/Toast';
 import { decodeSessionPayload, useAuthStore } from '../../store/AuthStore';
 import { useUpdaterStore } from '../../store/UpdaterStore';
-import { parseHostLink, setHostUrl } from '../../lib/runtime';
+import { parseHostLink, setHostUrl, hostHeaders, NEEDS_PAIRING_EVENT } from '../../lib/runtime';
 import { discoverHosts, FoundHost, hostAddress } from '../../lib/discovery';
 
 interface MobileConnectProps {
@@ -102,6 +102,9 @@ export default function MobileConnect({ variant, onCancel, onManualLogin }: Mobi
         setNeedsManualLogin(true);
         setError(`Terhubung ke ${name}. Masuk dengan akun Anda.`);
         setBusy(false);
+        // Over Wi-Fi the PC also wants its code: ask for it now, before the password.
+        const res = await fetch(`${parsed.hostUrl}/api/lan/version`, { headers: hostHeaders(), signal: AbortSignal.timeout(4000) }).catch(() => null);
+        if (res?.status === 401) window.dispatchEvent(new Event(NEEDS_PAIRING_EVENT));
         return;
       }
 
@@ -353,7 +356,7 @@ export default function MobileConnect({ variant, onCancel, onManualLogin }: Mobi
             <li>Buka Kivo di komputer kasir dan masuk.</li>
             <li>Klik ikon <span className="font-semibold text-heading">QR</span> di bilah atas, lalu <span className="font-semibold text-heading">Nyalakan akses online</span> jika belum.</li>
             <li>Arahkan kamera HP ke kode yang muncul.</li>
-            <li>Satu Wi-Fi dengan komputer kasir? Cukup ketuk namanya di atas, tanpa QR.</li>
+            <li>Satu Wi-Fi dengan komputer kasir? Ketuk namanya di atas, lalu ketik kode 8 karakter dari Pengaturan, Jaringan &amp; Online di komputer kasir.</li>
           </ol>
         )}
 

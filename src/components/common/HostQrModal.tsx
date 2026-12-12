@@ -81,7 +81,7 @@ export default function HostQrModal({ isOpen, onClose }: HostQrModalProps) {
       isOpen={isOpen}
       onClose={onClose}
       title="Akses Kasir dari HP"
-      subtitle="Scan dengan aplikasi Kivo di Android, dari mana saja"
+      subtitle="Scan dari aplikasi Kivo di Android"
       size="sm"
       headerRight={
         <button

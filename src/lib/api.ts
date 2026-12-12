@@ -157,12 +157,12 @@ const callHost = async <T>(hostUrl: string, cmd: string, args?: Record<string, a
   });
 
   if (!response.ok) {
-    const errText = await response.text();
     if (response.status === 401) {
       window.dispatchEvent(new Event(NEEDS_PAIRING_EVENT));
-      throw new Error(errText);
+      // The server's own text is written for apps too old to show the code screen.
+      throw new Error('Perangkat ini belum tersambung ke PC utama. Sambungkan dengan kode atau link dari PC utama.');
     }
-    throw new Error(`Server Induk Error (${response.status}): ${errText}`);
+    throw new Error(`Server Induk Error (${response.status}): ${await response.text()}`);
   }
 
   const json = await response.json();

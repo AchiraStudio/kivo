@@ -63,7 +63,7 @@ export default function PairingGate() {
           <div>
             <h1 id="pairing-title" className="text-base font-bold text-heading">Sambungkan perangkat ini</h1>
             <p className="text-xs text-dim mt-1">
-              Di PC utama buka <span className="font-semibold text-heading">Pengaturan, Jaringan</span>, lalu ketik kode 8 karakter yang tampil di sana.
+              Di PC utama buka <span className="font-semibold text-heading">Pengaturan, Jaringan &amp; Online</span>, lalu ketik kode 8 karakter yang tampil di sana.
             </p>
           </div>
         </div>

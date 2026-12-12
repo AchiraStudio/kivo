@@ -649,6 +649,7 @@ mod winspool {
 
     /// Opens and immediately closes a printer without printing anything. Proves the name is valid
     /// and the spooler lets us in.
+    #[cfg(test)]
     pub fn can_open_printer(printer_name: &str) -> Result<(), String> {
         let name = wide(printer_name);
         let mut h: usize = 0;
