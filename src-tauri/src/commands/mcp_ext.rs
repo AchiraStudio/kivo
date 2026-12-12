@@ -769,7 +769,7 @@ async fn apply_patch(
             }
             parsed.push((max_qty, price));
         }
-        let old_rows = sqlx::query("SELECT max_qty, price FROM item_price_tiers WHERE item_id = ? ORDER BY tier_level ASC")
+        let old_rows = sqlx::query("SELECT max_qty, price FROM item_price_tiers WHERE item_id = ? AND deleted_at IS NULL ORDER BY tier_level ASC")
             .bind(&item_id)
             .fetch_all(&mut *conn)
             .await

@@ -51,6 +51,7 @@ const WEB_UNSUPPORTED_COMMANDS = new Set([
   'clone_from_parent',
   'check_for_updates',
   'download_and_install_update',
+  'run_installer_manually',
   // This device's own crash log, never the host's.
   'get_crash_log',
   'clear_crash_log',
@@ -132,6 +133,7 @@ const LOCAL_ONLY_COMMANDS = new Set([
   'open_devtools',
   'check_for_updates',
   'download_and_install_update',
+  'run_installer_manually',
 ]);
 
 // fallow-ignore-next-line unused-export
@@ -959,6 +961,8 @@ export interface UpdateCheckResult {
   download_url: string | null;
   asset_name: string | null;
   asset_size: number;
+  /** Set when an earlier automatic install did not take effect and the app came back on the old version. */
+  failed_install?: { version: string; installer_path: string; log: string } | null;
 }
 
 export interface UpdaterProgress {
@@ -972,9 +976,12 @@ export const checkForUpdates = async (): Promise<UpdateCheckResult> => {
   return await invoke('check_for_updates');
 };
 
-export const downloadAndInstallUpdate = async (downloadUrl: string, assetName: string): Promise<string> => {
-  return await invoke('download_and_install_update', { downloadUrl, assetName });
+export const downloadAndInstallUpdate = async (downloadUrl: string, assetName: string, version?: string): Promise<string> => {
+  return await invoke('download_and_install_update', { downloadUrl, assetName, version: version ?? null });
 };
+
+/** Opens the downloaded installer with its normal window, for when the automatic install did not take. */
+export const runInstallerManually = async (path: string): Promise<void> => invoke('run_installer_manually', { path });
 
 // --- Embedded MCP Server ---
 export interface McpStatus {

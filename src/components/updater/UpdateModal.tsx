@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { ArrowUpCircle, Download, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
-import { UpdateCheckResult, UpdaterProgress, downloadAndInstallUpdate } from '../../lib/api';
+import { UpdateCheckResult, UpdaterProgress, downloadAndInstallUpdate, runInstallerManually } from '../../lib/api';
 import { listen, UnlistenFn } from '../../lib/events';
 
 interface UpdateModalProps {
@@ -48,7 +48,7 @@ export default function UpdateModal({ isOpen, onClose, updateInfo }: UpdateModal
     setError(null);
 
     try {
-      await downloadAndInstallUpdate(updateInfo.download_url, updateInfo.asset_name);
+      await downloadAndInstallUpdate(updateInfo.download_url, updateInfo.asset_name, updateInfo.latest_version.replace(/^v/i, ''));
       setIsLaunched(true);
     } catch (err: any) {
       setError(err?.message || String(err) || 'Gagal mengunduh pembaruan.');
@@ -150,6 +150,35 @@ export default function UpdateModal({ isOpen, onClose, updateInfo }: UpdateModal
                 style={{ width: `${progress ? progress.percentage : 5}%` }}
               />
             </div>
+          </div>
+        )}
+
+        {updateInfo.failed_install && !isDownloading && (
+          <div className="space-y-2 p-3 rounded-lg bg-danger-soft border border-danger/25 text-danger" role="alert">
+            <div className="flex items-start gap-2">
+              <AlertCircle size={15} className="shrink-0 mt-0.5" />
+              <p className="text-xs leading-relaxed">
+                Pemasangan otomatis ke v{updateInfo.failed_install.version} tidak berhasil, jadi Kivo terbuka lagi di versi lama.
+                Tekan Pasang manual dan ikuti jendela pemasangan (izinkan bila Windows meminta izin).
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                runInstallerManually(updateInfo.failed_install!.installer_path).catch((e) =>
+                  setError(String(e?.message || e)),
+                )
+              }
+            >
+              Pasang manual
+            </Button>
+            {updateInfo.failed_install.log && (
+              <details className="text-[11px] text-dim">
+                <summary className="cursor-pointer">Catatan teknis</summary>
+                <pre className="mt-1 whitespace-pre-wrap break-words">{updateInfo.failed_install.log}</pre>
+              </details>
+            )}
           </div>
         )}
 

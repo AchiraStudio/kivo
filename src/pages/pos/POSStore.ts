@@ -1,7 +1,7 @@
 import { useCallback, type SetStateAction } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { Customer } from '../../lib/api';
+import type { Customer, ItemPriceTier } from '../../lib/api';
 import { getPopoutPage } from '../../lib/windowManager';
 
 export interface PosLine {
@@ -15,6 +15,10 @@ export interface PosLine {
   discount_amount: number;
   hpp_value: number;
   is_bogo_free?: boolean;
+  /** What the line needs to re-price itself when its quantity changes, even after the search no longer lists the item. */
+  tiers?: ItemPriceTier[];
+  retail_price?: number;
+  wholesale_price?: number;
 }
 
 export interface PosHold {

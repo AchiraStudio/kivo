@@ -653,9 +653,10 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
       const newQty = exists ? exists.qty + 1 : 1;
       const baseDefault = priceType === 'wholesale' && item.wholesale_price ? item.wholesale_price : (item.price || 0);
       const resolved = resolveTierPrice(item, newQty, baseDefault);
+      const snapshot = { tiers: item.price_tiers ?? [], retail_price: item.price || 0, wholesale_price: item.wholesale_price || 0 };
 
       if (exists) {
-        return prev.map(l => (l.item_id === item.id && !l.is_bogo_free) ? { ...l, qty: newQty, price: resolved.price } : l);
+        return prev.map(l => (l.item_id === item.id && !l.is_bogo_free) ? { ...l, ...snapshot, qty: newQty, price: resolved.price } : l);
       }
       return [...prev, {
         item_id: item.id, 
@@ -666,7 +667,8 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
         price_type: priceType, 
         price: resolved.price, 
         discount_amount: 0, 
-        hpp_value: item.avg_hpp || 0
+        hpp_value: item.avg_hpp || 0,
+        ...snapshot
       }];
     });
     setCustomGrandTotal(null); // Reset manual total override on cart change
@@ -680,12 +682,16 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
       if (l.item_id === itemId && !l.is_bogo_free) {
         const newQty = typeof next === 'function' ? next(l.qty) : next;
         if (!Number.isFinite(newQty) || newQty <= 0) return l;
+        // The list on screen only holds the current search, so the line carries its own tiers: scanning the next
+        // product must not stop the first one's price from following its quantity.
         const matchedItem = items.find(i => i.id === itemId);
+        const tiers = matchedItem?.price_tiers ?? l.tiers;
+        const retail = matchedItem ? (matchedItem.price || 0) : l.retail_price;
+        const wholesale = matchedItem ? (matchedItem.wholesale_price || 0) : l.wholesale_price;
         let newPrice = l.price;
-        if (matchedItem) {
-          const baseDefault = l.price_type === 'wholesale' && matchedItem.wholesale_price ? matchedItem.wholesale_price : (matchedItem.price || 0);
-          const resolved = resolveTierPrice(matchedItem, newQty, baseDefault);
-          newPrice = resolved.price;
+        if (tiers !== undefined || retail !== undefined) {
+          const baseDefault = l.price_type === 'wholesale' && wholesale ? wholesale : (retail || 0);
+          newPrice = resolveTierPrice({ price: baseDefault } as Item, newQty, baseDefault, tiers ?? []).price;
         }
         return { ...l, qty: newQty, price: newPrice };
       }

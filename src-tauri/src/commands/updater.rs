@@ -3,6 +3,49 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+/// What a previous install attempt left behind when the app came back on the old version.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct FailedInstall {
+    pub version: String,
+    pub installer_path: String,
+    pub log: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Pending {
+    version: String,
+    installer_path: String,
+}
+
+fn pending_file(app: &AppHandle) -> Option<PathBuf> {
+    crate::db::connection::data_dir(app).ok().map(|d| d.join("update-pending.json"))
+}
+
+fn install_log() -> PathBuf {
+    std::env::temp_dir().join("kivo-update.log")
+}
+
+/// The install the app is running from was done for every user of the PC (MSI, Program Files).
+fn is_per_machine_install(exe: &std::path::Path) -> bool {
+    ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+        .iter()
+        .filter_map(|v| std::env::var_os(v))
+        .any(|dir| exe.starts_with(dir))
+}
+
+/// If the last install never took (the app starts again on an older version), say so; clear the note once it did.
+fn failed_install(app: &AppHandle, current: &str) -> Option<FailedInstall> {
+    let path = pending_file(app)?;
+    let pending: Pending = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    if !is_version_newer(&pending.version, current) {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    let log = std::fs::read_to_string(install_log()).unwrap_or_default();
+    let tail: String = log.chars().rev().take(1200).collect::<Vec<_>>().into_iter().rev().collect();
+    Some(FailedInstall { version: pending.version, installer_path: pending.installer_path, log: tail })
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UpdateCheckResult {
     pub has_update: bool,
@@ -14,6 +57,9 @@ pub struct UpdateCheckResult {
     pub download_url: Option<String>,
     pub asset_name: Option<String>,
     pub asset_size: u64,
+    /// Set when an earlier automatic install did not take effect.
+    #[serde(default)]
+    pub failed_install: Option<FailedInstall>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -67,20 +113,23 @@ fn is_version_newer(latest: &str, current: &str) -> bool {
     false
 }
 
-fn pick_windows_installer(assets: &[GithubAsset]) -> Option<&GithubAsset> {
+/// The installer must be the same kind as the install being replaced: an .exe over an .msi install lands in a
+/// different folder, and the app then restarts from the old copy and asks for the update again.
+fn pick_windows_installer(assets: &[GithubAsset], prefer_msi: bool) -> Option<&GithubAsset> {
     let is_valid = |name: &str, ext: &str| {
         let lower = name.to_lowercase();
         lower.ends_with(ext) && !lower.contains(".sig") && !lower.contains(".sha256")
     };
-
-    assets
-        .iter()
-        .find(|a| is_valid(&a.name, ".exe"))
-        .or_else(|| assets.iter().find(|a| is_valid(&a.name, ".msi")))
+    let find = |ext: &str| assets.iter().find(|a| is_valid(&a.name, ext));
+    if prefer_msi {
+        find(".msi").or_else(|| find(".exe"))
+    } else {
+        find(".exe").or_else(|| find(".msi"))
+    }
 }
 
 #[tauri::command]
-pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let url = "https://api.github.com/repos/AchiraStudio/kivo/releases/latest";
 
@@ -117,7 +166,10 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     });
 
     #[cfg(not(target_os = "android"))]
-    let best_asset = pick_windows_installer(&release.assets);
+    let best_asset = pick_windows_installer(
+        &release.assets,
+        std::env::current_exe().map(|e| is_per_machine_install(&e)).unwrap_or(false),
+    );
 
     let (download_url, asset_name, asset_size) = if let Some(asset) = best_asset {
         (Some(asset.browser_download_url.clone()), Some(asset.name.clone()), asset.size)
@@ -128,6 +180,7 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let tag_name = release.tag_name.clone();
     let release_title = release.name.unwrap_or_else(|| tag_name.clone());
 
+    let failed = failed_install(&app, &current_version);
     Ok(UpdateCheckResult {
         has_update,
         current_version,
@@ -138,6 +191,7 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         download_url,
         asset_name,
         asset_size,
+        failed_install: failed,
     })
 }
 
@@ -145,6 +199,7 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
 pub async fn download_and_install_update(
     download_url: String,
     asset_name: String,
+    version: Option<String>,
     app: AppHandle,
 ) -> Result<String, String> {
     let client = reqwest::Client::builder()
@@ -220,9 +275,8 @@ pub async fn download_and_install_update(
         ));
     }
 
-    // Windows: install silently (no installer window), then start the new version.
-    // A small hidden batch script does this after we exit, so the installer can
-    // replace kivo.exe, and the app comes back on its own.
+    // Windows: install, then start the new version. A small hidden batch script does this after we exit, so the
+    // installer can replace kivo.exe and the app comes back on its own.
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -230,18 +284,35 @@ pub async fn download_and_install_update(
 
         let exe = std::env::current_exe()
             .map_err(|e| format!("Gagal membaca lokasi aplikasi: {}", e))?;
+        let dir = exe.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         let is_msi = asset_name.to_lowercase().ends_with(".msi");
         let install_cmd = if is_msi {
-            format!("start /wait \"\" msiexec /i \"{}\" /qn /norestart", file_path.display())
+            // Per-machine installs need administrator rights: /passive shows the progress and the permission prompt.
+            format!("start /wait \"\" msiexec /i \"{}\" /passive /norestart", file_path.display())
         } else {
-            // NSIS: /S = silent, /UPDATE = keep the existing install location and settings.
-            format!("start /wait \"\" \"{}\" /S /UPDATE", file_path.display())
+            // NSIS: /S = silent, /UPDATE = keep settings, /D = install exactly where this copy runs (must be last).
+            format!("start /wait \"\" \"{}\" /S /UPDATE /D={}", file_path.display(), dir.display())
         };
-        let script = format!(
-            "@echo off\r\ntimeout /t 2 /nobreak >nul\r\n{install}\r\nstart \"\" \"{exe}\"\r\ndel \"%~f0\"\r\n",
-            install = install_cmd,
-            exe = exe.display()
-        );
+
+        // Remember what we are installing: if the app comes back on an older version, the next check reports it.
+        let wanted = version
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                asset_name
+                    .split('_')
+                    .find(|p| p.chars().next().is_some_and(|c| c.is_ascii_digit()) && p.contains('.'))
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        if let Some(marker) = pending_file(&app) {
+            let note = Pending { version: wanted, installer_path: file_path.display().to_string() };
+            let _ = std::fs::write(marker, serde_json::to_string(&note).unwrap_or_default());
+        }
+
+        let pid = std::process::id();
+        let log = install_log();
+        let script = build_script(pid, &log, &file_path, &install_cmd, &exe);
         let script_path = temp_dir.join("kivo-update.cmd");
         std::fs::write(&script_path, script)
             .map_err(|e| format!("Gagal menyiapkan skrip pembaruan: {}", e))?;
@@ -272,6 +343,44 @@ pub async fn download_and_install_update(
         });
 
         Ok(format!("Pembaruan {} sedang dipasang. Kivo akan terbuka kembali otomatis.", asset_name))
+    }
+}
+
+/// (`timeout` refuses to run without a console, so the pauses use ping.)
+/// The hidden script that waits for Kivo to close, runs the installer, logs what happened and starts Kivo again.
+fn build_script(pid: u32, log: &std::path::Path, file: &std::path::Path, install: &str, exe: &std::path::Path) -> String {
+    format!(
+        "@echo off\r\nset LOG=\"{log}\"\r\necho [%date% %time%] menunggu Kivo (pid {pid}) tutup > %LOG%\r\nset /a tries=0\r\n:wait\r\n\
+         tasklist /FI \"PID eq {pid}\" /NH /FO CSV 2>nul | find \"\"\"{pid}\"\"\" >nul\r\nif errorlevel 1 goto go\r\nset /a tries+=1\r\n\
+         if %tries% geq 20 taskkill /F /PID {pid} >nul 2>&1\r\nif %tries% geq 20 goto go\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:go\r\n\
+         ping -n 2 127.0.0.1 >nul\r\necho [%date% %time%] memasang {file} >> %LOG%\r\n{install}\r\n\
+         echo [%date% %time%] installer selesai, kode %errorlevel% >> %LOG%\r\nstart \"\" \"{exe}\"\r\ndel \"%~f0\"\r\n",
+        log = log.display(),
+        pid = pid,
+        file = file.display(),
+        install = install,
+        exe = exe.display()
+    )
+}
+
+/// The visible fallback when the automatic install did not take: opens the downloaded installer like a double click.
+#[tauri::command]
+pub fn run_installer_manually(path: String) -> Result<(), String> {
+    let file = PathBuf::from(&path);
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    let ours = file.parent().map(|p| p == std::env::temp_dir()).unwrap_or(false)
+        && name.starts_with("kivo")
+        && (name.ends_with(".exe") || name.ends_with(".msi"));
+    if !ours || !file.is_file() {
+        return Err("Berkas pembaruan tidak ditemukan. Unduh ulang dari tombol Perbarui.".into());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        open::that(&file).map_err(|e| format!("Gagal membuka installer: {}", e))
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Err("Tidak tersedia di perangkat ini".into())
     }
 }
 
@@ -307,7 +416,8 @@ mod tests {
                 size: 8000,
             },
         ];
-        let picked = pick_windows_installer(&assets).expect("should find installer");
+        let picked = pick_windows_installer(&assets, false).expect("should find installer");
+        assert_eq!(pick_windows_installer(&assets, true).unwrap().name, "Kivo_1.5.2_x64_en-US.msi", "an MSI install is updated with the MSI");
         assert_eq!(picked.name, "Kivo_1.5.2_x64-setup.exe");
 
         let msi_only = vec![assets[0].name.clone(), assets[1].name.clone()]
@@ -318,7 +428,40 @@ mod tests {
                 size: 100,
             })
             .collect::<Vec<_>>();
-        let fallback = pick_windows_installer(&msi_only).expect("should fall back to msi");
+        let fallback = pick_windows_installer(&msi_only, false).expect("should fall back to msi");
         assert_eq!(fallback.name, "Kivo_1.5.2_x64_en-US.msi");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_update_script_waits_installs_logs_and_restarts() {
+        let dir = std::env::temp_dir().join(format!("kivo-script-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("update.log");
+        // A "installer" and a "Kivo" that only leave a trace; the pid is one that is already gone.
+        let installer = dir.join("setup.cmd");
+        std::fs::write(&installer, "@echo off\r\necho installed > \"%~dp0installed.txt\"\r\n").unwrap();
+        let app = dir.join("app.cmd");
+        std::fs::write(&app, "@echo off\r\necho started > \"%~dp0started.txt\"\r\nexit\r\n").unwrap();
+        let install = format!("call \"{}\"", installer.display());
+        let script = dir.join("run.cmd");
+        std::fs::write(&script, build_script(4_000_000, &log, &installer, &install, &app)).unwrap();
+
+        let status = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg(&script)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        let _ = status;
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(dir.join("installed.txt").exists(), "installer ran");
+        assert!(dir.join("started.txt").exists(), "app started again");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("installer selesai, kode 0"), "{text}");
+        assert!(!script.exists(), "the script removes itself");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

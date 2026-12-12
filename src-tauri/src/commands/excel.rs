@@ -439,7 +439,7 @@ pub async fn export_items_excel(
         let notes: Option<String> = item.try_get("notes").unwrap_or(None);
 
         let tiers = sqlx::query(
-            "SELECT max_qty, price FROM item_price_tiers WHERE item_id = ? ORDER BY tier_level ASC LIMIT 4"
+            "SELECT max_qty, price FROM item_price_tiers WHERE item_id = ? AND deleted_at IS NULL ORDER BY tier_level ASC LIMIT 4"
         )
         .bind(&item_id)
         .fetch_all(&state.db_pool)

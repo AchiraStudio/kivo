@@ -169,14 +169,16 @@ pub async fn get_items_page(
         for chunk in item_ids.chunks(500) {
             let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
             let tiers_query_str = format!(
-                "SELECT * FROM item_price_tiers WHERE item_id IN ({}) ORDER BY tier_level ASC",
+                "SELECT * FROM item_price_tiers WHERE item_id IN ({}) AND deleted_at IS NULL ORDER BY tier_level ASC",
                 placeholders
             );
             let mut tiers_query = sqlx::query_as::<_, crate::db::models::item::ItemPriceTier>(&tiers_query_str);
             for id in chunk {
                 tiers_query = tiers_query.bind(id);
             }
-            for tier in tiers_query.fetch_all(pool).await.unwrap_or_default() {
+            // A failed read must not look like "this item has no tiers": the cashier would silently sell at the base price.
+            let rows = tiers_query.fetch_all(pool).await.map_err(|e| format!("Gagal membaca harga bertingkat: {}", e))?;
+            for tier in rows {
                 tiers_map.entry(tier.item_id.clone()).or_default().push(tier);
             }
         }
@@ -229,7 +231,7 @@ pub async fn get_item(id: String, state: State<'_, AppState>) -> Result<ItemDeta
         .map_err(|e| e.to_string())?;
 
     let price_tiers = sqlx::query_as::<_, crate::db::models::item::ItemPriceTier>(
-        "SELECT * FROM item_price_tiers WHERE item_id = ? ORDER BY tier_level ASC",
+        "SELECT * FROM item_price_tiers WHERE item_id = ? AND deleted_at IS NULL ORDER BY tier_level ASC",
     )
     .bind(&id)
     .fetch_all(&state.db_pool)
@@ -561,7 +563,7 @@ pub async fn save_item_price_tiers(
     tx.commit().await.map_err(|e| e.to_string())?;
 
     sqlx::query_as::<_, crate::db::models::item::ItemPriceTier>(
-        "SELECT * FROM item_price_tiers WHERE item_id = ? ORDER BY tier_level ASC",
+        "SELECT * FROM item_price_tiers WHERE item_id = ? AND deleted_at IS NULL ORDER BY tier_level ASC",
     )
     .bind(&item_id)
     .fetch_all(&state.db_pool)
@@ -575,7 +577,7 @@ pub async fn get_item_price_tiers(
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::db::models::item::ItemPriceTier>, String> {
     sqlx::query_as::<_, crate::db::models::item::ItemPriceTier>(
-        "SELECT * FROM item_price_tiers WHERE item_id = ? ORDER BY tier_level ASC",
+        "SELECT * FROM item_price_tiers WHERE item_id = ? AND deleted_at IS NULL ORDER BY tier_level ASC",
     )
     .bind(&item_id)
     .fetch_all(&state.db_pool)

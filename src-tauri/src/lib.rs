@@ -353,6 +353,7 @@ pub fn run() {
             // App Updater
             commands::updater::check_for_updates,
             commands::updater::download_and_install_update,
+            commands::updater::run_installer_manually,
 
             // Embedded MCP Server
             commands::mcp::get_mcp_status,
