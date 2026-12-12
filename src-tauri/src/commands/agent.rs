@@ -782,7 +782,7 @@ fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str], 
 }
 
 /// agy only reads MCP servers from its global config, so the Kivo entry is (re)written there.
-async fn set_agy_server(path: &Path, mcp: &(String, String)) -> Result<(), String> {
+pub(crate) async fn set_agy_server(path: &Path, mcp: &(String, String)) -> Result<(), String> {
     let header = format!("Authorization: Bearer {}", mcp.1);
     query(path, &["mcp", "add", "--header", &header, "kivo", &mcp.0])
         .await

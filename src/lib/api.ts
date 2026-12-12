@@ -52,6 +52,12 @@ const WEB_UNSUPPORTED_COMMANDS = new Set([
   'check_for_updates',
   'download_and_install_update',
   'run_installer_manually',
+  'term_open',
+  'term_write',
+  'term_resize',
+  'term_attach',
+  'term_list',
+  'term_close',
   // This device's own crash log, never the host's.
   'get_crash_log',
   'clear_crash_log',
@@ -134,6 +140,12 @@ const LOCAL_ONLY_COMMANDS = new Set([
   'check_for_updates',
   'download_and_install_update',
   'run_installer_manually',
+  'term_open',
+  'term_write',
+  'term_resize',
+  'term_attach',
+  'term_list',
+  'term_close',
 ]);
 
 // fallow-ignore-next-line unused-export

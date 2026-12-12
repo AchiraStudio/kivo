@@ -318,6 +318,12 @@ pub fn run() {
             commands::agent::agent_stop,
             commands::agent_images::agent_image,
             commands::agent_images::agent_fetch_image,
+            commands::agent_terminal::term_open,
+            commands::agent_terminal::term_write,
+            commands::agent_terminal::term_resize,
+            commands::agent_terminal::term_attach,
+            commands::agent_terminal::term_list,
+            commands::agent_terminal::term_close,
             commands::agent_import::import_list,
             commands::agent_import::import_chats,
             commands::agent_tasks::task_list,
@@ -366,6 +372,7 @@ pub fn run() {
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 commands::agent::stop_all_runs();
+                commands::agent_terminal::close_all();
             }
         });
 }

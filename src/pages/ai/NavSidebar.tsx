@@ -1,6 +1,6 @@
 // Left column of the AI window: search, main actions, which CLI is in use, theme and account.
 import type { ReactNode, RefObject } from 'react';
-import { CalendarClock, DownloadCloud, Flag, Gauge, History, Lock, Moon, Plus, RefreshCw, Search, SquareSlash, Sun, Wrench } from 'lucide-react';
+import { CalendarClock, DownloadCloud, SquareTerminal, Flag, Gauge, History, Lock, Moon, Plus, RefreshCw, Search, SquareSlash, Sun, Wrench } from 'lucide-react';
 import { useTheme } from '../../components/ThemeProvider';
 import { PROVIDER_IDS, PROVIDERS, ProviderId, ProviderInfo, Usage } from '../../lib/agent';
 import { UsageSummary } from './Usage';
@@ -23,6 +23,8 @@ interface Props {
   onTasks?: () => void;
   /** Only the owner gets this. */
   onImport?: () => void;
+  /** Only the owner gets this. */
+  onTerminal?: () => void;
   usage: Partial<Record<ProviderId, Usage>>;
   /** Only the owner gets this. */
   onLocks?: () => void;
@@ -80,6 +82,7 @@ export default function NavSidebar(props: Props) {
         <NavItem icon={<Flag size={17} />} onClick={props.onReports}>Laporan</NavItem>
         {props.onTasks && <NavItem icon={<CalendarClock size={17} />} onClick={props.onTasks}>Tugas harian</NavItem>}
         {props.onImport && <NavItem icon={<DownloadCloud size={17} />} onClick={props.onImport}>Impor riwayat</NavItem>}
+        {props.onTerminal && <NavItem icon={<SquareTerminal size={17} />} onClick={props.onTerminal}>Terminal CLI</NavItem>}
 
         <p className="px-3 pt-4 pb-1 text-xs font-semibold text-dim">Asisten</p>
         {PROVIDER_IDS.map((id) => {

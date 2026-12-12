@@ -320,7 +320,7 @@ fn already(app: &AppHandle) -> std::collections::HashSet<String> {
         .collect()
 }
 
-async fn owner_only(token: String, state: &State<'_, AppState>) -> Result<super::auth::UserInfo, String> {
+pub(crate) async fn owner_only(token: String, state: &State<'_, AppState>) -> Result<super::auth::UserInfo, String> {
     let user = super::auth::get_current_user(token, state.clone()).await?;
     if !matches!(user.role.to_lowercase().as_str(), "owner" | "sysadmin") {
         return Err("Hanya pemilik yang bisa mengimpor riwayat chat.".into());

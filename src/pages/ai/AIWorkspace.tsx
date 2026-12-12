@@ -23,6 +23,7 @@ import LockModal from './LockModal';
 import ReportsModal from './ReportsModal';
 import TasksModal from './TasksModal';
 import ImportModal from './ImportModal';
+import TerminalModal from './TerminalModal';
 import NavSidebar from './NavSidebar';
 import ToolsModal from './ToolsModal';
 import { UsageModal } from './Usage';
@@ -96,6 +97,7 @@ export default function AIWorkspace() {
   const [showReports, setShowReports] = useState(false);
   const [showTasks, setShowTasks] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showTerminal, setShowTerminal] = useState(false);
   const [usage, setUsage] = useState<Partial<Record<ProviderId, Usage>>>({});
   const [showUsage, setShowUsage] = useState(false);
   const [usageBusy, setUsageBusy] = useState(false);
@@ -494,6 +496,7 @@ export default function AIWorkspace() {
             onReports={() => setShowReports(true)}
             onTasks={access?.policy ? () => setShowTasks(true) : undefined}
             onImport={access?.policy ? () => setShowImport(true) : undefined}
+            onTerminal={access?.policy ? () => setShowTerminal(true) : undefined}
             onLocks={access?.policy ? () => setShowLocks(true) : undefined}
             onRecheck={refreshProviders}
             checking={checking}
@@ -604,6 +607,9 @@ export default function AIWorkspace() {
           onPick={insert}
           onClose={() => setToolsTab(null)}
         />
+      )}
+      {showTerminal && access?.policy && token && (
+        <TerminalModal token={token} providers={providers ?? []} onRefreshProviders={refreshProviders} onClose={() => setShowTerminal(false)} />
       )}
       {showImport && access?.policy && token && (
         <ImportModal

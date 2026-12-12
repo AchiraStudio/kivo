@@ -22,6 +22,7 @@ pub mod agent_import;
 pub mod agent_policy;
 pub mod agent_reports;
 pub mod agent_tasks;
+pub mod agent_terminal;
 pub mod agent_usage;
 pub mod legacy;
 pub mod online;

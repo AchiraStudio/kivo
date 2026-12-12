@@ -27,6 +27,8 @@
     "@tauri-apps/api": "^2.0.1",
     "@tauri-apps/plugin-dialog": "^2.7.1",
     "@types/react-joyride": "^2.0.2",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "@zxing/library": "^0.21.3",
     "lucide-react": "^1.16.0",
     "qrcode.react": "^4.2.0",
