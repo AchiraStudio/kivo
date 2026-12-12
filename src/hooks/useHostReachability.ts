@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getHostUrl, hostHeaders, isRemoteClient } from '../lib/runtime';
+import { getHostUrl, hostHeaders, isRemoteClient, NEEDS_PAIRING_EVENT } from '../lib/runtime';
 
 export type HostLink = 'online' | 'offline' | 'checking';
 
@@ -20,6 +20,7 @@ export function useHostReachability(intervalMs = 15000) {
         signal: AbortSignal.timeout(4000),
         cache: 'no-store',
       });
+      if (res.status === 401) window.dispatchEvent(new Event(NEEDS_PAIRING_EVENT));
       setLink(res.ok ? 'online' : 'offline');
     } catch {
       setLink('offline');

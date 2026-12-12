@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Wifi, Server, Laptop, RefreshCw, AlertTriangle, CheckCircle2, Radio, Loader2, Unplug, Activity, Check, X, Plug } from 'lucide-react';
+import { Wifi, Server, Laptop, RefreshCw, AlertTriangle, CheckCircle2, Radio, Loader2, Unplug, Activity, Check, X } from 'lucide-react';
 import {
   getLanStatus,
   getLanPeers,
@@ -7,9 +7,7 @@ import {
   setLanRole,
   setLanDeviceName,
   setLanAutoConnect,
-  connectLanParent,
   disconnectLanParent,
-  parentRequestConnectChild,
   triggerLanSyncNow,
   LanStatus,
   LanPeer,
@@ -19,6 +17,7 @@ import { listen } from '../../lib/events';
 import ConfirmModal from '../../components/ui/ConfirmModal';
 import Button from '../../components/ui/Button';
 import OnlineAccess from './OnlineAccess';
+import PairingCard from '../../components/common/PairingCard';
 
 export default function LanSyncSettings() {
   const [status, setStatus] = useState<LanStatus | null>(null);
@@ -26,8 +25,6 @@ export default function LanSyncSettings() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [isScanningSubnet, setIsScanningSubnet] = useState(false);
-  const [parentConnectingChild, setParentConnectingChild] = useState<string | null>(null);
-  const [connectingPeer, setConnectingPeer] = useState<string | null>(null);
   const [deviceName, setDeviceName] = useState('');
   const [isSavingName, setIsSavingName] = useState(false);
   const [nameSaved, setNameSaved] = useState(false);
@@ -136,48 +133,6 @@ export default function LanSyncSettings() {
     }
   };
 
-  const handleConnectPeer = async (peer: LanPeer) => {
-    setConnectingPeer(peer.device_id);
-    setConnectFeedback(null);
-    try {
-      const res = await connectLanParent(peer.ip_address, peer.http_port, peer.device_name);
-      if (res.success) {
-        await loadData();
-        setConnectFeedback({
-          type: 'success',
-          message: `Terhubung ke Server Induk "${peer.device_name}".`
-        });
-      }
-    } catch (err: any) {
-      setConnectFeedback({
-        type: 'danger',
-        message: `Gagal menghubungkan ke "${peer.device_name}": ${typeof err === 'string' ? err : 'Pastikan perangkat berada di jaringan Wi-Fi/LAN yang sama.'}`
-      });
-    } finally {
-      setConnectingPeer(null);
-    }
-  };
-
-  const handleParentRequestConnectChild = async (peer: LanPeer) => {
-    setParentConnectingChild(peer.device_id);
-    setConnectFeedback(null);
-    try {
-      const msg = await parentRequestConnectChild(peer.ip_address, peer.http_port);
-      setConnectFeedback({
-        type: 'success',
-        message: msg || 'Instruksi koneksi dikirim ke kasir klien.'
-      });
-      await loadData();
-    } catch (err: any) {
-      setConnectFeedback({
-        type: 'danger',
-        message: `Gagal menghubungkan kasir: ${typeof err === 'string' ? err : 'Error koneksi'}`
-      });
-    } finally {
-      setParentConnectingChild(null);
-    }
-  };
-
   const handleDisconnectConfirm = async () => {
     setIsDisconnecting(true);
     try {
@@ -262,7 +217,15 @@ export default function LanSyncSettings() {
         </div>
       )}
 
+      {isConnected && !status?.paired_parent_key && (
+        <p role="alert" className="px-4 py-3 rounded-xl border border-warning/30 bg-warning-soft text-warning text-xs font-semibold">
+          PC ini harus disambungkan ulang: PC utama sekarang meminta kunci. Tempel link dari PC utama di bawah ini.
+        </p>
+      )}
+
       <OnlineAccess status={status} onChanged={loadData} />
+
+      <PairingCard revocable onRevoked={loadData} />
 
       {/* Network Overview & Active Status Card */}
       <div className="bg-card rounded-xl border border-line p-5 space-y-4">
@@ -308,7 +271,7 @@ export default function LanSyncSettings() {
                   ? status?.last_sync_time
                     ? `Sinkronisasi terakhir: ${new Date(status.last_sync_time).toLocaleTimeString('id-ID')}`
                     : 'Transaksi disinkronkan ke Server Induk.'
-                  : 'Hubungkan ke Server Induk di bawah untuk sinkronisasi lokal.'}
+                  : 'Untuk menyambung, tempel link dari PC utama di bagian paling atas.'}
               </p>
             </div>
           </div>
@@ -605,44 +568,15 @@ export default function LanSyncSettings() {
                   {/* Actions for this peer */}
                   <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto shrink-0">
 
-                    {isChild && !peer.is_self && (
-                      isPairedWithThis ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setShowDisconnectConfirm(true)}
-                          className="text-danger border-danger/30 hover:bg-danger-soft"
-                        >
-                          <Unplug size={12} /> Putuskan
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="sm"
-                          onClick={() => handleConnectPeer(peer)}
-                          disabled={connectingPeer === peer.device_id}
-                        >
-                          {connectingPeer === peer.device_id ? (
-                            <><Loader2 size={13} className="animate-spin" /> Menghubungkan...</>
-                          ) : (
-                            <><Plug size={13} /> Hubungkan</>
-                          )}
-                        </Button>
-                      )
-                    )}
-
-                    {isParent && !peer.is_self && (
+                    {isPairedWithThis && (
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant="outline"
                         size="sm"
-                        onClick={() => handleParentRequestConnectChild(peer)}
-                        disabled={parentConnectingChild === peer.device_id}
+                        onClick={() => setShowDisconnectConfirm(true)}
+                        className="text-danger border-danger/30 hover:bg-danger-soft"
                       >
-                        <Plug size={13} />
-                        {parentConnectingChild === peer.device_id ? 'Mengirim...' : 'Hubungkan Klien'}
+                        <Unplug size={12} /> Putuskan
                       </Button>
                     )}
                   </div>

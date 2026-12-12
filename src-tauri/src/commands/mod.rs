@@ -14,6 +14,7 @@ pub mod suppliers;
 pub mod maintenance;
 pub mod admin;
 pub mod lan;
+pub mod lan_auth;
 pub mod agent;
 pub mod agent_approval;
 pub mod agent_files;

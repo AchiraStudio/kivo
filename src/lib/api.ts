@@ -1,5 +1,5 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { isTauri, isRemoteClient, getHostUrl, hostHeaders, setHostKey } from './runtime';
+import { isTauri, isRemoteClient, getHostUrl, setHostKey, setHostSession, sessionHeaders, NEEDS_PAIRING_EVENT, SESSION_EXPIRED_EVENT } from './runtime';
 
 // --- LAN Client-Server (Model B) State & Gateway ---
 let cachedParentUrl: string | null = null;
@@ -44,9 +44,9 @@ const WEB_UNSUPPORTED_COMMANDS = new Set([
   'set_lan_device_name',
   'set_lan_auto_connect',
   'test_lan_connection',
-  'connect_lan_parent',
   'disconnect_lan_parent',
-  'parent_request_connect_child',
+  'lan_pairing',
+  'lan_revoke_devices',
   'trigger_lan_sync_now',
   'clone_from_parent',
   'check_for_updates',
@@ -125,9 +125,9 @@ const LOCAL_ONLY_COMMANDS = new Set([
   'set_lan_device_name',
   'set_lan_auto_connect',
   'test_lan_connection',
-  'connect_lan_parent',
   'disconnect_lan_parent',
-  'parent_request_connect_child',
+  'lan_pairing',
+  'lan_revoke_devices',
   'trigger_lan_sync_now',
   'clone_from_parent',
   'print_raw_receipt',
@@ -147,6 +147,33 @@ const LOCAL_ONLY_COMMANDS = new Set([
   'term_list',
   'term_close',
 ]);
+
+const callHost = async <T>(hostUrl: string, cmd: string, args?: Record<string, any>): Promise<T> => {
+  const response = await fetch(`${hostUrl}/api/lan/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
+    body: JSON.stringify({ command: cmd, params: args || {} }),
+    signal: AbortSignal.timeout(SLOW_RPC_COMMANDS.has(cmd) ? 60000 : 8000), // Prevent indefinite browser freeze
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    if (response.status === 401) {
+      window.dispatchEvent(new Event(NEEDS_PAIRING_EVENT));
+      throw new Error(errText);
+    }
+    throw new Error(`Server Induk Error (${response.status}): ${errText}`);
+  }
+
+  const json = await response.json();
+  if (!json.success) {
+    // A phone or browser goes back to the sign-in screen; a cashier PC keeps its own sign-in and shows why.
+    if (json.code === 'session' && isRemoteClient()) window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    throw new Error(json.error || 'Terjadi kesalahan pada Server Induk');
+  }
+
+  return json.data as T;
+};
 
 // fallow-ignore-next-line unused-export
 export const invoke = async <T>(cmd: string, args?: Record<string, any>): Promise<T> => {
@@ -173,24 +200,7 @@ export const invoke = async <T>(cmd: string, args?: Record<string, any>): Promis
 
   if (shouldRouteToHost) {
     try {
-      const response = await fetch(`${parentUrl}/api/lan/rpc`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...hostHeaders() },
-        body: JSON.stringify({ command: cmd, params: args || {} }),
-        signal: AbortSignal.timeout(SLOW_RPC_COMMANDS.has(cmd) ? 60000 : 8000), // Prevent indefinite browser freeze
-      });
-
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(`Server Induk Error (${response.status}): ${errText}`);
-      }
-
-      const json = await response.json();
-      if (!json.success) {
-        throw new Error(json.error || 'Terjadi kesalahan pada Server Induk');
-      }
-
-      return json.data as T;
+      return await callHost<T>(parentUrl, cmd, args);
     } catch (err: any) {
       console.warn(`[LAN RPC] Failed to call ${cmd} on parent (${parentUrl}):`, err);
       if (err.name === 'TimeoutError' || (err.message && (err.message.includes('Failed to fetch') || err.message.includes('network') || err.message.includes('timed out')))) {
@@ -743,12 +753,36 @@ export const importItemsExcel = async (filePath: string): Promise<ImportResult> 
 
 // --- Phase 9 Auth ---
 import { UserInfo } from '../store/AuthStore';
-export const loginUser = async (username: string, passwordGuess: string): Promise<{ token: string, supabase_token?: string, user: UserInfo }> => 
-  invoke('login', { username, passwordGuess });
+export const loginUser = async (username: string, passwordGuess: string): Promise<{ token: string, supabase_token?: string, user: UserInfo }> => {
+  const result = await invoke<{ token: string, supabase_token?: string, user: UserInfo }>('login', { username, passwordGuess });
+  if (!isRemoteClient()) await signInToMainPc(username, passwordGuess);
+  return result;
+};
+
+/** A second cashier PC needs a session the main PC knows, besides its own local one. */
+const signInToMainPc = async (username: string, passwordGuess: string) => {
+  setHostSession(null);
+  const status = await getLanStatus().catch(() => null);
+  const hostUrl = localStorage.getItem('kivo_lan_parent_url');
+  if (status?.role !== 'child' || !status.paired_parent_ip || !hostUrl) return;
+  try {
+    const onHost = await callHost<{ token: string }>(hostUrl, 'login', { username, passwordGuess });
+    setHostSession(onHost.token);
+  } catch (e) {
+    console.warn('[LAN] Sign-in on the main PC failed:', e);
+  }
+};
 export const getCurrentUser = async (token: string): Promise<UserInfo> => 
   invoke('get_current_user', { token });
-export const logoutUser = async (token: string): Promise<void> => 
-  invoke('logout', { token });
+export const logoutUser = async (token: string): Promise<void> => {
+  setHostSession(null);
+  return invoke('logout', { token });
+};
+
+// --- Connecting phones and browsers to this PC ---
+export interface Pairing { code: string; secondsLeft: number; address: string; }
+export const getLanPairing = async (token: string): Promise<Pairing> => invoke('lan_pairing', { token });
+export const revokeLanDevices = async (token: string): Promise<void> => invoke('lan_revoke_devices', { token });
 
 // --- Workspace & Sync ---
 export interface WorkspaceInfo {
@@ -890,6 +924,8 @@ export interface LanSyncProgress {
 
 export const getLanStatus = async (): Promise<LanStatus> => {
   const status = await invoke<LanStatus>('get_lan_status');
+  // On a phone or browser this is the main PC's own status: it must not touch this device's host or key.
+  if (isRemoteClient()) return status;
   if (status.role === 'child' && status.paired_parent_ip) {
     const port = status.paired_parent_port || 3699;
     // An online link is stored as a full address; a Wi-Fi pairing as an IP plus port.
@@ -909,18 +945,10 @@ export const setLanDeviceName = async (name: string): Promise<void> => invoke('s
 export const setLanAutoConnect = async (enabled: boolean): Promise<void> => invoke('set_lan_auto_connect', { enabled });
 export const testLanConnection = async (ip: string, port?: number): Promise<LanConnectionTestResult> =>
   invoke('test_lan_connection', { ip, port: port || null });
-export const connectLanParent = async (parentIp: string, parentPort?: number, parentName?: string): Promise<LanConnectionTestResult> => {
-  const res = await invoke<LanConnectionTestResult>('connect_lan_parent', { parentIp, parentPort: parentPort || null, parentName: parentName || null });
-  const port = parentPort || 3699;
-  setLanParentHost(`http://${parentIp}:${port}`);
-  return res;
-};
 export const disconnectLanParent = async (): Promise<void> => {
   setLanParentHost(null);
   return invoke('disconnect_lan_parent');
 };
-export const parentRequestConnectChild = async (childIp: string, childPort?: number): Promise<string> =>
-  invoke('parent_request_connect_child', { childIp, childPort: childPort || null });
 export const triggerLanSyncNow = async (): Promise<LanSyncResult> => invoke('trigger_lan_sync_now');
 // fallow-ignore-next-line unused-export
 export const cloneFromParent = async (parentIp: string, parentPort?: number): Promise<number> =>

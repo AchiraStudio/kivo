@@ -2,12 +2,12 @@
 // logged in as the person who is signed in here. The Wi-Fi address stays as a plain fallback.
 import { useCallback, useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Copy, Check, Globe, Loader2, Power, RefreshCw, Wifi } from 'lucide-react';
-import { getLanStatus, LanStatus } from '../../lib/api';
+import { Copy, Check, Globe, Loader2, Power, RefreshCw } from 'lucide-react';
 import { getOnlineStatus, OnlineStatus, startOnline } from '../../lib/online';
 import { listen } from '../../lib/events';
 import Modal from '../ui/Modal';
 import Button from '../ui/Button';
+import PairingCard from './PairingCard';
 import { toast } from '../ui/Toast';
 import { useAuthStore, encodeSessionPayload } from '../../store/AuthStore';
 
@@ -26,7 +26,6 @@ export function withSession(link: string, token: string | null, user: unknown): 
 export default function HostQrModal({ isOpen, onClose }: HostQrModalProps) {
   const { token, user } = useAuthStore();
   const [online, setOnline] = useState<OnlineStatus | null>(null);
-  const [lan, setLan] = useState<LanStatus | null>(null);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -34,11 +33,6 @@ export default function HostQrModal({ isOpen, onClose }: HostQrModalProps) {
   const load = useCallback(async () => {
     if (!token) return;
     setError('');
-    try {
-      setLan(await getLanStatus());
-    } catch {
-      // The Wi-Fi address is only a fallback.
-    }
     try {
       setOnline(await getOnlineStatus(token));
     } catch (e) {
@@ -71,10 +65,10 @@ export default function HostQrModal({ isOpen, onClose }: HostQrModalProps) {
     }
   };
 
-  const on = online?.phase === 'on' && !!online.link;
+  // The phone link lets a phone work the till, but not copy or sync the database.
+  const on = online?.phase === 'on' && !!online.phoneLink;
   const working = online?.phase === 'downloading' || online?.phase === 'starting';
-  const qrValue = on ? withSession(online!.link, token, user) : '';
-  const wifiUrl = lan ? `http://${lan.local_ip}:${lan.http_port}` : '';
+  const qrValue = on ? withSession(online!.phoneLink, token, user) : '';
 
   const copy = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -116,10 +110,10 @@ export default function HostQrModal({ isOpen, onClose }: HostQrModalProps) {
               <QRCodeSVG value={qrValue} size={188} level="L" includeMargin={false} />
             </div>
             <div className="mt-3.5 w-full flex items-center justify-between gap-2 bg-muted/60 px-3 py-2 rounded-lg border border-line">
-              <span className="font-mono text-xs font-semibold text-heading truncate">{online!.link.replace(/\?key=.*/, '')}</span>
+              <span className="font-mono text-xs font-semibold text-heading truncate">{online!.phoneLink.replace(/\?key=.*/, '')}</span>
               <button
                 type="button"
-                onClick={() => copy(online!.link)}
+                onClick={() => copy(online!.phoneLink)}
                 aria-label="Salin link online"
                 className="p-1 text-dim hover:text-heading cursor-pointer shrink-0"
                 title="Salin link (tanpa login otomatis)"
@@ -157,17 +151,7 @@ export default function HostQrModal({ isOpen, onClose }: HostQrModalProps) {
           </div>
         )}
 
-        {wifiUrl && (
-          <div className="flex items-center gap-2 px-3 py-2.5 bg-muted/60 border border-line rounded-lg text-xs">
-            <Wifi size={14} className="text-dim shrink-0" />
-            <div className="min-w-0">
-              <p className="font-semibold text-heading">Satu Wi-Fi? Tidak perlu QR.</p>
-              <p className="text-dim">
-                Buka aplikasi Kivo di HP, kasir <span className="font-mono">{lan?.device_name}</span> muncul otomatis ({wifiUrl.replace('http://', '')}).
-              </p>
-            </div>
-          </div>
-        )}
+        <PairingCard />
       </div>
     </Modal>
   );

@@ -33,8 +33,8 @@ import MobileMenuDrawer from './components/layout/MobileMenuDrawer';
 import MobileAppBar from './components/layout/MobileAppBar';
 import { useMobileBack } from './hooks/useMobileBack';
 import HostQrModal from './components/common/HostQrModal';
-import { logoutUser, setSetting } from './lib/api';
-import { isTauri, isDesktopTauri, isMobilePlatform, isMobileTauri, isRemoteClient, hasConfiguredHost, getHostUrl, hostHeaders, SKIP_AUTO_JOIN_KEY, skipAutoJoin } from './lib/runtime';
+import { logoutUser } from './lib/api';
+import { isDesktopTauri, isMobilePlatform, isMobileTauri, isRemoteClient, hasConfiguredHost, SESSION_EXPIRED_EVENT } from './lib/runtime';
 import MobileConnect from './pages/mobile/MobileConnect';
 import { useUpdaterStore } from './store/UpdaterStore';
 import UpdateModal from './components/updater/UpdateModal';
@@ -213,12 +213,7 @@ export default function App() {
   const [showMobileManualLogin, setShowMobileManualLogin] = useState(false);
 
   const handleLogout = async () => {
-    if (isTauri() && !isRemoteClient()) {
-      setSetting('active_host_token', '').catch(() => {});
-    }
     if (token) await logoutUser(token);
-    // Remote clients auto-join the host's session; remember an explicit logout so it sticks.
-    try { localStorage.setItem(SKIP_AUTO_JOIN_KEY, '1'); } catch { /* storage unavailable */ }
     setShowMobileManualLogin(false);
     clearAuth();
   };
@@ -242,6 +237,12 @@ export default function App() {
   }, []);
   
   useRealtimeSync();
+
+  // The main PC no longer accepts this device's sign-in (expired, or the account was switched off).
+  useEffect(() => {
+    window.addEventListener(SESSION_EXPIRED_EVENT, clearAuth);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, clearAuth);
+  }, [clearAuth]);
 
   // Lets the showcase site (and tests) drive the real navigation: window.dispatchEvent(new CustomEvent('kivo:navigate', { detail: 'pos' })).
   useEffect(() => {
@@ -303,29 +304,6 @@ export default function App() {
         if (token) clearAuth();
         setIsVerifying(false);
         return;
-      }
-
-      // 1. If running on a remote client (mobile app or browser) without an existing token:
-      // Automatically query the host for its active session so it uses the SAME account!
-      if (isRemoteClient() && !token && !skipAutoJoin()) {
-        try {
-          const hostUrl = getHostUrl();
-          const res = await fetch(`${hostUrl}/api/lan/active_session`, {
-            headers: hostHeaders(),
-            signal: AbortSignal.timeout(3500),
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.success && data.token && data.user) {
-              console.log('⚡ [Auto-Auth] Joined host session automatically:', data.user.name);
-              setAuth(data.token, data.user);
-              setIsVerifying(false);
-              return;
-            }
-          }
-        } catch (e) {
-          console.warn('Could not auto-fetch host session:', e);
-        }
       }
 
       if (!token) {

@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { Loader2, Lock, User, Eye, EyeOff, Store, Sun, Moon, Radio, Globe, Wifi } from 'lucide-react';
+import { Lock, User, Eye, EyeOff, Store, Sun, Moon, Globe, Wifi } from 'lucide-react';
 import { loginUser } from '../../lib/api';
 import { useAuthStore } from '../../store/AuthStore';
 import { supabase } from '../../lib/supabase';
 import KivoLogo from '../../components/common/KivoLogo';
 import { useTheme } from '../../components/ThemeProvider';
-import { isRemoteClient, isMobilePlatform, getHostUrl, hostHeaders, clearSkipAutoJoin } from '../../lib/runtime';
+import { isRemoteClient, isMobilePlatform, getHostUrl } from '../../lib/runtime';
 import Button from '../../components/ui/Button';
 import ReportsModal from '../ai/ReportsModal';
 
@@ -24,7 +24,6 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [syncingHost, setSyncingHost] = useState(false);
   const [showReport, setShowReport] = useState(false);
   const { setAuth } = useAuthStore();
   const { theme, setTheme } = useTheme();
@@ -39,36 +38,11 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
       if (res.supabase_token) {
         await supabase.auth.setSession({ access_token: res.supabase_token, refresh_token: '' });
       }
-      clearSkipAutoJoin();
       setAuth(res.token, res.user);
     } catch (err: any) {
       setError(err.message || String(err));
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleConnectHostSession = async () => {
-    setSyncingHost(true);
-    setError('');
-    try {
-      const hostUrl = getHostUrl();
-      const res = await fetch(`${hostUrl}/api/lan/active_session`, {
-        headers: hostHeaders(),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (!res.ok) throw new Error(`Host error (${res.status})`);
-      const data = await res.json();
-      if (data.success && data.token && data.user) {
-        clearSkipAutoJoin();
-        setAuth(data.token, data.user);
-        return;
-      }
-      throw new Error('Belum ada sesi aktif di komputer host.');
-    } catch (err: any) {
-      setError(`Gagal mengikuti sesi kasir: ${err.message || err}`);
-    } finally {
-      setSyncingHost(false);
     }
   };
 
@@ -102,9 +76,9 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
             </div>
           )}
 
-          {isRemoteClient() && (
-            <div className="space-y-3 pb-3 border-b border-line">
-              {onChangeHost && (
+          {isRemoteClient() && onChangeHost && (
+            <div className="pb-3 border-b border-line">
+              {(
                 <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg bg-muted/60 border border-line">
                   <span className="flex items-center gap-2 min-w-0 text-xs text-dim">
                     {getHostUrl().startsWith('https:') ? (
@@ -123,17 +97,6 @@ export default function LoginPage({ onOpenSetupWizard, onChangeHost }: LoginPage
                   </button>
                 </div>
               )}
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                fullWidth
-                onClick={handleConnectHostSession}
-                disabled={syncingHost}
-              >
-                {syncingHost ? <Loader2 size={14} className="animate-spin" /> : <Radio size={14} className="text-primary" />}
-                Ikut sesi kasir yang sedang masuk
-              </Button>
             </div>
           )}
 

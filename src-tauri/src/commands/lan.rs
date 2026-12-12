@@ -2,8 +2,8 @@
 // Local Area Network (LAN) Offline Auto-Discovery, Parent-Child Architecture, and Database Synchronization Engine
 
 use axum::{
-    extract::{Query, State as AxumState},
-    http::{header, StatusCode, Uri},
+    extract::{ConnectInfo, Extension, Query, State as AxumState},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Json, Response},
     routing::{get, post},
     Router,
@@ -19,6 +19,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
+use crate::commands::lan_auth::{self, Caller};
 
 const UDP_DISCOVERY_PORT: u16 = 3698;
 const DEFAULT_HTTP_PORT: u16 = 3699;
@@ -349,10 +350,11 @@ pub async fn start_lan_http_server(pool: SqlitePool, app_handle: AppHandle, port
     };
 
     let router = api_routes()
-        .route("/api/lan/active_session", get(handle_active_session))
-        .route("/api/lan/pair_with_parent", post(handle_pair_with_parent))
+        .route("/api/lan/pair", post(handle_pair))
         .fallback(handle_web_asset)
-        .layer(CorsLayer::permissive())
+        .layer(axum::middleware::from_fn_with_state(pool.clone(), crate::commands::lan_auth::guard))
+        // Outermost, so preflight requests are answered before the key check.
+        .layer(cors())
         .with_state(ctx);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
@@ -361,7 +363,8 @@ pub async fn start_lan_http_server(pool: SqlitePool, app_handle: AppHandle, port
     tauri::async_runtime::spawn(async move {
         match tokio::net::TcpListener::bind(addr).await {
             Ok(listener) => {
-                if let Err(e) = axum::serve(listener, router).await {
+                let service = router.into_make_service_with_connect_info::<SocketAddr>();
+                if let Err(e) = axum::serve(listener, service).await {
                     eprintln!("❌ [LAN Sync] HTTP Server error: {}", e);
                 }
             }
@@ -386,8 +389,33 @@ fn api_routes() -> Router<ServerContext> {
         .route("/api/lan/remote/print_receipt", post(handle_remote_print_receipt))
 }
 
-async fn handle_export_database(AxumState(ctx): AxumState<ServerContext>, headers: axum::http::HeaderMap) -> Response {
-    crate::commands::online::export_database(&ctx.pool, &ctx.app_handle, &headers).await
+async fn handle_export_database(AxumState(ctx): AxumState<ServerContext>) -> Response {
+    crate::commands::online::export_database(&ctx.pool, &ctx.app_handle).await
+}
+
+async fn handle_pair(
+    AxumState(ctx): AxumState<ServerContext>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(request): Json<crate::commands::lan_auth::PairRequest>,
+) -> Response {
+    crate::commands::lan_auth::handle_pair(&ctx.pool, &peer.ip().to_string(), request).await
+}
+
+/// Only the Kivo apps may call from another origin. The web app served by this PC needs no CORS.
+fn cors() -> CorsLayer {
+    use tower_http::cors::AllowOrigin;
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin, _| {
+            let origin = origin.to_str().unwrap_or_default();
+            matches!(origin, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost")
+                || (cfg!(debug_assertions) && origin.ends_with(":1420"))
+        }))
+        .allow_methods([axum::http::Method::GET, axum::http::Method::POST])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static(KEY_HEADER),
+        ])
 }
 
 /// The server the internet tunnel talks to. Only reachable from this PC, and every request needs the
@@ -397,17 +425,16 @@ pub(crate) async fn start_gateway(pool: SqlitePool, app_handle: AppHandle) -> Re
     STARTED
         .get_or_try_init(|| async move {
             let router = api_routes()
-                // Never hand out a signed-in session over the internet: people type their password.
-                .route("/api/lan/active_session", get(|| async { Json(serde_json::json!({ "success": false })) }))
                 .fallback(handle_web_asset)
                 .layer(axum::middleware::from_fn_with_state(pool.clone(), crate::commands::online::require_key))
-                .layer(CorsLayer::permissive())
+                .layer(cors())
                 .with_state(ServerContext { pool, app_handle });
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", GATEWAY_PORT))
                 .await
                 .map_err(|e| format!("Port {} sedang dipakai: {}", GATEWAY_PORT, e))?;
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = axum::serve(listener, router).await {
+                let service = router.into_make_service_with_connect_info::<SocketAddr>();
+                if let Err(e) = axum::serve(listener, service).await {
                     eprintln!("❌ [Online] Gateway error: {}", e);
                 }
             });
@@ -457,7 +484,10 @@ async fn handle_web_asset(AxumState(ctx): AxumState<ServerContext>, uri: Uri) ->
     }
 }
 
-async fn handle_lan_info(AxumState(ctx): AxumState<ServerContext>) -> Json<serde_json::Value> {
+async fn handle_lan_info(
+    AxumState(ctx): AxumState<ServerContext>,
+    caller: Option<Extension<Caller>>,
+) -> Json<serde_json::Value> {
     let role: String = sqlx::query_scalar("SELECT value FROM global_settings WHERE key = 'lan_role'")
         .fetch_optional(&ctx.pool)
         .await
@@ -486,8 +516,21 @@ async fn handle_lan_info(AxumState(ctx): AxumState<ServerContext>) -> Json<serde
         .await
         .unwrap_or(0);
 
+    // Anyone on the network can read the hello, so it says nothing about the shop's data.
+    if caller.is_none() {
+        return Json(serde_json::json!({
+            "app": "kivo",
+            "version": env!("CARGO_PKG_VERSION"),
+            "device_id": get_device_unique_id(),
+            "device_name": device_name,
+            "role": role,
+            "paired": false
+        }));
+    }
+
     Json(serde_json::json!({
         "app": "kivo",
+        "paired": true,
         "version": env!("CARGO_PKG_VERSION"),
         "device_id": get_device_unique_id(),
         "device_name": device_name,
@@ -497,86 +540,6 @@ async fn handle_lan_info(AxumState(ctx): AxumState<ServerContext>) -> Json<serde
         "sales_count": sales_count,
         "timestamp": chrono::Utc::now().to_rfc3339()
     }))
-}
-
-// ---------------------------------------------------------------------------
-// 1.2. ACTIVE SESSION ENDPOINT (Used by mobile clients to auto-login)
-// ---------------------------------------------------------------------------
-
-async fn handle_active_session(AxumState(ctx): AxumState<ServerContext>) -> Json<serde_json::Value> {
-    let state = ctx.app_handle.state::<crate::AppState>();
-
-    // 1. Check global_settings active_host_token
-    let candidate_token: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM global_settings WHERE key = 'active_host_token' AND value != ''"
-    )
-    .fetch_optional(&ctx.pool)
-    .await
-    .unwrap_or(None);
-
-    if let Some(ref t) = candidate_token {
-        if let Ok(user) = crate::commands::auth::get_current_user(t.clone(), state.clone()).await {
-            return Json(serde_json::json!({
-                "success": true,
-                "token": t,
-                "user": user
-            }));
-        }
-    }
-
-    // 2. Check local_sessions for latest valid session
-    let latest_session_token: Option<String> = sqlx::query_scalar(
-        "SELECT token FROM local_sessions WHERE expires_at > datetime('now') ORDER BY created_at DESC LIMIT 1"
-    )
-    .fetch_optional(&ctx.pool)
-    .await
-    .unwrap_or(None);
-
-    if let Some(ref t) = latest_session_token {
-        if let Ok(user) = crate::commands::auth::get_current_user(t.clone(), state.clone()).await {
-            let _ = sqlx::query("INSERT INTO global_settings (key, value) VALUES ('active_host_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-                .bind(t)
-                .execute(&ctx.pool)
-                .await;
-
-            return Json(serde_json::json!({
-                "success": true,
-                "token": t,
-                "user": user
-            }));
-        }
-    }
-
-    // 3. Auto-generate a 24-hour session for the top-priority active user
-    let fallback_user_id: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM users WHERE active = 1 ORDER BY CASE role WHEN 'owner' THEN 1 WHEN 'admin' THEN 2 WHEN 'manager' THEN 3 ELSE 4 END ASC, id ASC LIMIT 1"
-    )
-    .fetch_optional(&ctx.pool)
-    .await
-    .unwrap_or(None);
-
-    if let Some(uid) = fallback_user_id {
-        let new_token = uuid::Uuid::new_v4().to_string();
-        let expires_at = (chrono::Utc::now() + chrono::Duration::hours(24)).to_rfc3339();
-
-        let _ = sqlx::query("INSERT INTO local_sessions (token, user_id, expires_at) VALUES (?, ?, ?)")
-            .bind(&new_token).bind(&uid).bind(&expires_at)
-            .execute(&ctx.pool).await;
-
-        let _ = sqlx::query("INSERT INTO global_settings (key, value) VALUES ('active_host_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-            .bind(&new_token)
-            .execute(&ctx.pool).await;
-
-        if let Ok(user) = crate::commands::auth::get_current_user(new_token.clone(), state).await {
-            return Json(serde_json::json!({
-                "success": true,
-                "token": new_token,
-                "user": user
-            }));
-        }
-    }
-
-    Json(serde_json::json!({ "success": false }))
 }
 
 // ---------------------------------------------------------------------------
@@ -595,15 +558,33 @@ pub struct LanRpcResponse {
     pub success: bool,
     pub data: Option<serde_json::Value>,
     pub error: Option<String>,
+    /// "session" when the device has to sign in again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 async fn handle_lan_rpc(
     AxumState(ctx): AxumState<ServerContext>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     Json(req): Json<LanRpcRequest>,
 ) -> (StatusCode, Json<LanRpcResponse>) {
     let state = ctx.app_handle.state::<crate::AppState>();
     let cmd = req.command.as_str();
     let p = req.params;
+
+    let refuse = |message: &str, sign_in: bool| {
+        let code = sign_in.then(|| "session".to_string());
+        (StatusCode::OK, Json(LanRpcResponse { success: false, data: None, error: Some(message.to_string()), code }))
+    };
+    if cmd == "login" {
+        if let Some(message) = lan_auth::login_blocked(&caller.ip) {
+            return refuse(message, false);
+        }
+    }
+    if let Err((message, sign_in)) = lan_auth::authorize(&ctx.pool, cmd, &p, &headers).await {
+        return refuse(message, sign_in);
+    }
 
     let res: Result<serde_json::Value, String> = match cmd {
         // --- ITEMS ---
@@ -1296,14 +1277,18 @@ async fn handle_lan_rpc(
         unknown => Err(format!("Perintah RPC '{}' tidak didukung oleh Server Induk", unknown)),
     };
 
+    if cmd == "login" && res.is_err() {
+        lan_auth::login_failed(&caller.ip);
+    }
+
     // Broadcast to all connected devices only for genuinely mutating RPC calls
     if is_mutating_rpc(cmd) && res.is_ok() {
         notify_mutation(cmd);
     }
 
     match res {
-        Ok(data) => (StatusCode::OK, Json(LanRpcResponse { success: true, data: Some(data), error: None })),
-        Err(err) => (StatusCode::OK, Json(LanRpcResponse { success: false, data: None, error: Some(err) })),
+        Ok(data) => (StatusCode::OK, Json(LanRpcResponse { success: true, data: Some(data), error: None, code: None })),
+        Err(err) => refuse(&err, false),
     }
 }
 
@@ -1511,68 +1496,6 @@ async fn handle_remote_print_receipt(
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub struct PairWithParentRequest {
-    pub parent_ip: String,
-    pub parent_port: Option<u16>,
-    pub parent_name: Option<String>,
-    pub workspace_id: Option<String>,
-}
-
-async fn handle_pair_with_parent(
-    AxumState(ctx): AxumState<ServerContext>,
-    Json(payload): Json<PairWithParentRequest>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let port = payload.parent_port.unwrap_or(DEFAULT_HTTP_PORT);
-    let name = payload.parent_name.unwrap_or_else(|| "Server Induk".to_string());
-
-    let _ = sqlx::query("INSERT INTO global_settings (key, value) VALUES ('lan_paired_parent_ip', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-        .bind(&payload.parent_ip)
-        .execute(&ctx.pool)
-        .await;
-
-    let _ = sqlx::query("INSERT INTO global_settings (key, value) VALUES ('lan_paired_parent_port', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-        .bind(port.to_string())
-        .execute(&ctx.pool)
-        .await;
-
-    let _ = sqlx::query("INSERT INTO global_settings (key, value) VALUES ('lan_paired_parent_name', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-        .bind(&name)
-        .execute(&ctx.pool)
-        .await;
-
-    if let Some(ref ws) = payload.workspace_id {
-        if !ws.is_empty() {
-            let _ = sqlx::query("INSERT INTO global_settings (key, value) VALUES ('workspace_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-                .bind(ws)
-                .execute(&ctx.pool)
-                .await;
-        }
-    }
-
-    let _ = ctx.app_handle.emit("kivo:lan_status_updated", ());
-
-    // Auto-hydrate from parent if child DB is empty
-    let pool_clone = ctx.pool.clone();
-    let app_handle_clone = ctx.app_handle.clone();
-    let parent_ip = payload.parent_ip.clone();
-    tauri::async_runtime::spawn(async move {
-        let local_items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE deleted_at IS NULL")
-            .fetch_one(&pool_clone)
-            .await
-            .unwrap_or(0);
-        if local_items == 0 {
-            let _ = clone_from_parent_internal(&pool_clone, &app_handle_clone, &parent_ip, port).await;
-        }
-    });
-
-    Ok(Json(serde_json::json!({
-        "success": true,
-        "message": "Terminal kasir klien berhasil dihubungkan ke Server Induk!"
-    })))
-}
-
-// ---------------------------------------------------------------------------
 // 2. UDP BROADCAST DISCOVERY BEACON & LISTENER
 // ---------------------------------------------------------------------------
 
@@ -1755,8 +1678,7 @@ pub async fn spawn_lan_discovery_service(pool: SqlitePool, app_handle: AppHandle
                     .unwrap_or_default();
                 Some((ip, port, ws_id))
             } else {
-                let peers = PEER_REGISTRY.read().await;
-                peers.values().find(|p| p.role == "parent" && !p.is_self).map(|p| (p.ip_address.clone(), p.http_port, p.workspace_id.clone()))
+                None // never sync with a PC just because it announces itself on the network
             };
 
             if let Some((parent_ip, parent_port, parent_ws_id)) = target_parent {
@@ -2287,7 +2209,7 @@ pub(crate) async fn probe_parent(ip: &str, port: u16, key: &str) -> Result<LanCo
     }
 }
 
-#[tauri::command]
+/// Called once the key of the main PC's link is saved (`online_connect`, owner or admin only).
 pub async fn connect_lan_parent(
     parent_ip: String,
     parent_port: Option<u16>,
@@ -2358,49 +2280,6 @@ pub async fn disconnect_lan_parent(
 
     let _ = app_handle.emit("kivo:lan_status_updated", ());
     Ok(())
-}
-
-#[tauri::command]
-pub async fn parent_request_connect_child(
-    child_ip: String,
-    child_port: Option<u16>,
-    state: tauri::State<'_, crate::AppState>,
-) -> Result<String, String> {
-    let port = child_port.unwrap_or(DEFAULT_HTTP_PORT);
-    let parent_ip = get_local_ip();
-    let parent_name: String = sqlx::query_scalar("SELECT value FROM global_settings WHERE key = 'lan_device_name'")
-        .fetch_optional(&state.db_pool)
-        .await
-        .unwrap_or_default()
-        .unwrap_or_else(|| "Server Induk".to_string());
-
-    let workspace_id: String = sqlx::query_scalar("SELECT value FROM global_settings WHERE key = 'workspace_id'")
-        .fetch_optional(&state.db_pool)
-        .await
-        .unwrap_or_default()
-        .unwrap_or_default();
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let url = format!("http://{}:{}/api/lan/pair_with_parent", child_ip.trim(), port);
-    let payload = serde_json::json!({
-        "parent_ip": parent_ip,
-        "parent_port": DEFAULT_HTTP_PORT,
-        "parent_name": parent_name,
-        "workspace_id": workspace_id,
-    });
-
-    let res = client.post(&url).json(&payload).send().await
-        .map_err(|e| format!("Gagal mengirim perintah koneksi ke kasir klien: {}", e))?;
-
-    if res.status().is_success() {
-        Ok("Berhasil menghubungkan kasir klien ke Server Induk ini!".to_string())
-    } else {
-        Err(format!("Kasir klien merespons dengan status {}", res.status()))
-    }
 }
 
 pub async fn clone_from_parent_internal(
@@ -2582,12 +2461,7 @@ pub async fn trigger_lan_sync_now(
             .unwrap_or_default();
         (ip, port, ws_id)
     } else {
-        let peers = PEER_REGISTRY.read().await;
-        if let Some(p) = peers.values().find(|p| p.role == "parent" && !p.is_self) {
-            (p.ip_address.clone(), p.http_port, p.workspace_id.clone())
-        } else {
-            return Err("Tidak ada Perangkat Induk yang terhubung atau terdeteksi di jaringan.".to_string());
-        }
+        return Err("PC ini belum tersambung ke PC utama. Tempel link dari PC utama dulu.".to_string());
     };
 
     let client = reqwest::Client::builder()

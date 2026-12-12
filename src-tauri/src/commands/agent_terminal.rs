@@ -41,8 +41,41 @@ mod desktop {
         pid: u32,
         /// The latest output, and how many bytes there have been in all, so a redraw knows what it already holds.
         buffer: Arc<Mutex<(Vec<u8>, u64)>>,
-        /// The MCP token handed to this terminal, released when it ends.
-        mcp_token: Option<String>,
+        /// What this terminal was handed to reach the shop's data, taken back when it ends.
+        grants: Grants,
+    }
+
+    #[derive(Default)]
+    struct Grants {
+        /// Its own write token.
+        token: Option<String>,
+        /// The config file that carries the token (Claude).
+        file: Option<PathBuf>,
+        /// Antigravity keeps the token in its own global config; this is the CLI that can overwrite it.
+        agy: Option<PathBuf>,
+    }
+
+    impl Grants {
+        /// Safe to call more than once.
+        fn revoke(&mut self, app: &AppHandle) {
+            if let Some(token) = self.token.take() {
+                super::super::agent_approval::release(app, &token);
+            }
+            if let Some(file) = self.file.take() {
+                let _ = std::fs::remove_file(file);
+            }
+            if let Some(agy) = self.agy.take() {
+                // Another Antigravity terminal or chat answer still needs its own token there.
+                let in_use = with_terms(|t| t.values().any(|x| x.info.alive && x.info.provider == "agy"));
+                if !in_use && !super::super::agent::agy_running() {
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(read_only) = super::super::mcp::agent_access(None).await {
+                            let _ = super::super::agent::set_agy_server(&agy, &read_only).await;
+                        }
+                    });
+                }
+            }
+        }
     }
 
     static TERMS: Mutex<Option<HashMap<String, Term>>> = Mutex::new(None);
@@ -107,7 +140,8 @@ mod desktop {
         provider: &str,
         mode: &str,
         remote: bool,
-    ) -> Result<(CommandBuilder, String, Option<String>), String> {
+        grants: &mut Grants,
+    ) -> Result<(CommandBuilder, String), String> {
         let workspace: PathBuf = super::super::agent::ai_dir(app, "workspace")?;
         let name = match provider {
             "claude" => "Claude Code",
@@ -117,14 +151,14 @@ mod desktop {
         };
         let found = super::super::agent::find_binary(app, provider);
 
-        let (mut cb, title, token) = match mode {
+        let (mut cb, title) = match mode {
             "setup" => {
                 #[cfg(windows)]
                 {
                     let script = setup_script(provider).ok_or("Asisten tidak dikenal")?;
                     let mut cb = CommandBuilder::new("powershell.exe");
                     cb.args(["-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", script]);
-                    (cb, format!("Pasang {}", name), None)
+                    (cb, format!("Pasang {}", name))
                 }
                 #[cfg(not(windows))]
                 {
@@ -135,15 +169,14 @@ mod desktop {
                 let path = found.ok_or("Aplikasi CLI belum terpasang")?;
                 let mut cb = builder_for(&path);
                 cb.args(login_args(provider));
-                (cb, format!("Masuk {}", name), None)
+                (cb, format!("Masuk {}", name))
             }
             _ => {
                 let path = found.ok_or("Aplikasi CLI belum terpasang")?;
                 let mut cb = builder_for(&path);
-                let mut token = None;
                 // The Kivo tools, when the MCP server is on. Changes still wait for approval inside Kivo.
                 if let Some(mcp) = super::super::mcp::agent_access(Some(&format!("terminal-{}", id))).await {
-                    token = Some(mcp.1.clone());
+                    grants.token = Some(mcp.1.clone());
                     match provider {
                         "claude" => {
                             let file = super::super::agent::ai_dir(app, "tmp")?.join(format!("mcp-terminal-{}.json", id));
@@ -151,6 +184,7 @@ mod desktop {
                                 "type": "http", "url": mcp.0,
                                 "headers": { "Authorization": format!("Bearer {}", mcp.1) }
                             }}});
+                            grants.file = Some(file.clone());
                             std::fs::write(&file, body.to_string()).map_err(|e| e.to_string())?;
                             cb.arg("--mcp-config");
                             cb.arg(file);
@@ -165,6 +199,7 @@ mod desktop {
                         }
                         _ => {
                             if let Some(path) = super::super::agent::find_binary(app, "agy") {
+                                grants.agy = Some(path.clone());
                                 let _ = super::super::agent::set_agy_server(&path, &mcp).await;
                             }
                         }
@@ -172,17 +207,35 @@ mod desktop {
                 } else if remote && provider == "claude" {
                     cb.arg("--remote-control");
                 }
-                (cb, name.to_string(), token)
+                (cb, name.to_string())
             }
         };
         cb.cwd(&workspace);
         cb.env("TERM", "xterm-256color");
-        Ok((cb, title, token))
+        Ok((cb, title))
     }
 
     pub async fn open(app: AppHandle, provider: String, mode: String, remote: bool, cols: u16, rows: u16) -> Result<TermInfo, String> {
+        let mut grants = Grants::default();
+        let opened = spawn(&app, provider, mode, remote, cols, rows, &mut grants).await;
+        if opened.is_err() {
+            grants.revoke(&app);
+        }
+        opened
+    }
+
+    async fn spawn(
+        app: &AppHandle,
+        provider: String,
+        mode: String,
+        remote: bool,
+        cols: u16,
+        rows: u16,
+        grants: &mut Grants,
+    ) -> Result<TermInfo, String> {
+        let app = app.clone();
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let (cb, title, mcp_token) = build(&app, &id, &provider, &mode, remote).await?;
+        let (cb, title) = build(&app, &id, &provider, &mode, remote, grants).await?;
         let pair = native_pty_system()
             .openpty(PtySize { rows: rows.max(5), cols: cols.max(20), pixel_width: 0, pixel_height: 0 })
             .map_err(|e| format!("Gagal membuat terminal: {}", e))?;
@@ -197,7 +250,15 @@ mod desktop {
         with_terms(|t| {
             t.insert(
                 id.clone(),
-                Term { info: info.clone(), writer, master: pair.master, child, pid, buffer: buffer.clone(), mcp_token },
+                Term {
+                    info: info.clone(),
+                    writer,
+                    master: pair.master,
+                    child,
+                    pid,
+                    buffer: buffer.clone(),
+                    grants: std::mem::take(grants),
+                },
             )
         });
 
@@ -224,15 +285,14 @@ mod desktop {
                     }
                 }
             }
-            let token = with_terms(|t| {
+            let grants = with_terms(|t| {
                 t.get_mut(&tid).map(|term| {
                     term.info.alive = false;
-                    term.mcp_token.take()
+                    std::mem::take(&mut term.grants)
                 })
-            })
-            .flatten();
-            if let Some(token) = token {
-                super::super::agent_approval::release(&emitter, &token);
+            });
+            if let Some(mut grants) = grants {
+                grants.revoke(&emitter);
             }
             let _ = emitter.emit("kivo:term-exit", serde_json::json!({ "id": tid }));
         });
@@ -277,9 +337,7 @@ mod desktop {
         if let Some(mut term) = term {
             let _ = term.child.kill();
             super::super::agent::kill_tree(term.pid);
-            if let Some(token) = term.mcp_token.take() {
-                super::super::agent_approval::release(app, &token);
-            }
+            term.grants.revoke(app);
         }
     }
 
@@ -288,8 +346,25 @@ mod desktop {
         for mut term in all {
             let _ = term.child.kill();
             super::super::agent::kill_tree(term.pid);
+            // The tokens die with this process; the file that names one must not stay behind.
+            if let Some(file) = term.grants.file.take() {
+                let _ = std::fs::remove_file(file);
+            }
         }
     }
+}
+
+/// Token files left behind by a crash or a power cut. Their tokens no longer work; remove them anyway.
+pub fn remove_stale_token_files(dir: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("mcp-") && name.ends_with(".json")
+        })
+        .filter(|e| std::fs::remove_file(e.path()).is_ok())
+        .count()
 }
 
 /// App is closing: no CLI may outlive Kivo.
@@ -376,4 +451,19 @@ pub async fn term_close(app: AppHandle, token: String, id: String, state: State<
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let _ = (app, id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_token_files_are_swept() {
+        let dir = std::env::temp_dir().join(format!("kivo-sweep-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["mcp-terminal-1.json", "mcp-chat.json", "notes.json", "mcp-readme.txt"] {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        assert_eq!(super::remove_stale_token_files(&dir), 2);
+        assert!(dir.join("notes.json").exists() && dir.join("mcp-readme.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

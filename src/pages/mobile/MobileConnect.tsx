@@ -6,7 +6,7 @@ import BarcodeCameraModal from '../../components/ui/BarcodeCameraModal';
 import { toast } from '../../components/ui/Toast';
 import { decodeSessionPayload, useAuthStore } from '../../store/AuthStore';
 import { useUpdaterStore } from '../../store/UpdaterStore';
-import { parseHostLink, setHostUrl, clearSkipAutoJoin } from '../../lib/runtime';
+import { parseHostLink, setHostUrl } from '../../lib/runtime';
 import { discoverHosts, FoundHost, hostAddress } from '../../lib/discovery';
 
 interface MobileConnectProps {
@@ -65,23 +65,6 @@ async function verifyHost(hostUrl: string, key: string | null): Promise<{ name: 
   return { name: String(info.device_name || 'Kasir Utama') };
 }
 
-async function fetchActiveHostSession(hostUrl: string, key: string | null): Promise<{ token: string; user: any } | null> {
-  try {
-    const res = await fetch(`${hostUrl}/api/lan/active_session`, {
-      headers: key ? { 'X-Kivo-Key': key } : {},
-      signal: AbortSignal.timeout(4000),
-    });
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    if (data?.success && data.token && data.user) {
-      return { token: data.token, user: data.user };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export default function MobileConnect({ variant, onCancel, onManualLogin }: MobileConnectProps) {
   const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);
@@ -110,16 +93,14 @@ export default function MobileConnect({ variant, onCancel, onManualLogin }: Mobi
       const { name } = await verifyHost(parsed.hostUrl, key);
       setHostUrl(parsed.hostUrl, key);
       rememberHost({ url: parsed.hostUrl, key, name });
-      clearSkipAutoJoin();
 
-      // Use the session embedded in the QR, or pull the active session from the cashier PC.
-      const embeddedSession = parsed.session ? decodeSessionPayload(parsed.session) : null;
-      const activeSession = embeddedSession || (await fetchActiveHostSession(parsed.hostUrl, key));
+      // Only a QR shown on purpose by a signed-in user carries a session. Otherwise: sign in yourself.
+      const activeSession = parsed.session ? decodeSessionPayload(parsed.session) : null;
 
       if (!activeSession) {
         useAuthStore.getState().clearAuth();
         setNeedsManualLogin(true);
-        setError(`Terhubung ke ${name}, tetapi belum ada kasir yang login di komputer kasir. Masuk dulu di komputer kasir atau login manual.`);
+        setError(`Terhubung ke ${name}. Masuk dengan akun Anda.`);
         setBusy(false);
         return;
       }

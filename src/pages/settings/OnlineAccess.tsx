@@ -122,30 +122,36 @@ function Host({ token }: { token: string }) {
       {on && (
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-heading">Link online</label>
-            <CopyField value={status.link} label="Link online" />
+            <label className="text-xs font-semibold text-heading">Link untuk HP dan browser</label>
+            <CopyField value={status.phoneLink} label="Link HP" />
             <div className="flex items-center gap-4 p-3 rounded-lg border border-line bg-muted/40">
               <div className="p-2 bg-white rounded-md border border-line shrink-0">
-                <QRCodeSVG value={status.link} size={104} level="M" />
+                <QRCodeSVG value={status.phoneLink} size={104} level="M" />
               </div>
               <div className="text-xs text-dim space-y-1 min-w-0">
                 <p className="flex items-center gap-1.5 font-semibold text-heading"><Smartphone size={13} /> Scan dari aplikasi Kivo Android</p>
-                <p>Buka Kivo di HP, ketuk <span className="font-semibold text-heading">Scan QR online</span>. Untuk masuk otomatis sebagai Anda, pakai ikon QR di bilah atas.</p>
+                <p>Buka Kivo di HP, ketuk <span className="font-semibold text-heading">Scan QR online</span>, lalu masuk dengan akun. Untuk masuk otomatis sebagai Anda, pakai ikon QR di bilah atas.</p>
               </div>
             </div>
-            <p className="text-xs text-warning">
-              Siapa pun yang punya link ini bisa membuka data toko. Bagikan hanya ke orang tepercaya.
-            </p>
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-heading">Alamat Wi-Fi (untuk PC lain di jaringan yang sama; HP Android menemukannya otomatis)</label>
-            <CopyField value={status.wifiLink} label="Link Wi-Fi" />
+            <label className="text-xs font-semibold text-heading">Link untuk PC kasir lain (dari mana saja)</label>
+            <CopyField value={status.link} label="Link PC kasir" />
+            <p className="text-xs text-warning">
+              Link PC kasir bisa menyalin seluruh data toko. Bagikan hanya untuk PC milik toko.
+            </p>
           </div>
           <Button variant="outline" size="sm" onClick={() => setConfirmKey(true)}>
             <KeyRound size={13} /> Ganti kunci (link lama berhenti berlaku)
           </Button>
         </div>
       )}
+
+      <div className="space-y-1.5">
+        <label className="text-xs font-semibold text-heading">Link untuk PC kasir di Wi-Fi yang sama</label>
+        <CopyField value={status.wifiLink} label="Link Wi-Fi" />
+        <p className="text-xs text-dim">Tempel di PC itu pada bagian "Hubungkan dengan link PC utama". Link ini bisa menyalin seluruh data toko.</p>
+      </div>
 
       <div className="space-y-3 pt-1 border-t border-line">
         <label className="flex items-center gap-2 text-xs font-semibold text-heading cursor-pointer pt-3">

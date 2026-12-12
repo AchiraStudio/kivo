@@ -46,24 +46,6 @@ export const hasConfiguredHost = (): boolean => {
   }
 };
 
-// Remote clients normally join the host's active session automatically. After an explicit
-// logout we stop doing that until the user signs in again, otherwise logout would be a no-op.
-export const SKIP_AUTO_JOIN_KEY = 'kivo_skip_auto_join';
-export const skipAutoJoin = (): boolean => {
-  try {
-    return localStorage.getItem(SKIP_AUTO_JOIN_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
-export const clearSkipAutoJoin = () => {
-  try {
-    localStorage.removeItem(SKIP_AUTO_JOIN_KEY);
-  } catch {
-    // Storage can be unavailable in restricted contexts
-  }
-};
-
 export interface ParsedHostLink {
   hostUrl: string;
   session: string | null;
@@ -82,6 +64,57 @@ export const hostHeaders = (): Record<string, string> => {
 export const setHostKey = (key: string | null) => {
   if (key) localStorage.setItem(HOST_KEY, key);
   else localStorage.removeItem(HOST_KEY);
+};
+
+// --- Proving to the main PC who we are ---
+
+/** A second cashier PC signs in locally and also on the main PC. This is that second sign-in. */
+const HOST_SESSION_KEY = 'kivo_host_session';
+/** Keys earned by typing a pairing code, per main PC, so switching hosts does not forget them. */
+const PAIRED_KEYS = 'kivo_paired_keys';
+
+export const NEEDS_PAIRING_EVENT = 'kivo:needs-pairing';
+export const SESSION_EXPIRED_EVENT = 'kivo:session-expired';
+
+export const setHostSession = (token: string | null) => {
+  if (token) localStorage.setItem(HOST_SESSION_KEY, token);
+  else localStorage.removeItem(HOST_SESSION_KEY);
+};
+
+const pairedKeys = (): Record<string, string> => {
+  try {
+    return JSON.parse(localStorage.getItem(PAIRED_KEYS) || '{}');
+  } catch {
+    return {};
+  }
+};
+
+/** Device key plus the signed-in user, for every command sent to the main PC. */
+export const sessionHeaders = (): Record<string, string> => {
+  let token = localStorage.getItem(HOST_SESSION_KEY);
+  if (!token) {
+    try {
+      token = JSON.parse(localStorage.getItem('kivo-auth') || '{}')?.state?.token ?? null;
+    } catch {
+      token = null;
+    }
+  }
+  return { ...hostHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+};
+
+/** Trades the code shown on the main PC for this device's key. */
+export const pairWithHost = async (code: string): Promise<void> => {
+  const host = getHostUrl();
+  const res = await fetch(`${host}/api/lan/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error((await res.text()) || `Server menjawab ${res.status}.`);
+  const { key } = await res.json();
+  localStorage.setItem(PAIRED_KEYS, JSON.stringify({ ...pairedKeys(), [host]: key }));
+  setHostKey(key);
 };
 
 /**
@@ -126,7 +159,7 @@ export const getHostUrl = (): string => {
 };
 
 export const setHostUrl = (url: string | null, key: string | null = null) => {
-  setHostKey(url ? key : null);
+  setHostKey(url ? key ?? pairedKeys()[url.trim().replace(/\/+$/, '')] ?? null : null);
   if (url && url.trim() !== '') {
     const clean = url.trim().replace(/\/+$/, '');
     localStorage.setItem('kivo_host_url', clean);

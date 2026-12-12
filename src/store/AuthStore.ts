@@ -28,6 +28,7 @@ export const useAuthStore = create<AuthState>()(
       setAuth: (token, user) => set({ token, user }),
       clearAuth: () => {
         localStorage.removeItem('kivo_lan_parent_url');
+        localStorage.removeItem('kivo_host_session');
         set({ token: null, user: null });
       },
     }),

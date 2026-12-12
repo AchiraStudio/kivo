@@ -75,6 +75,11 @@ pub fn run() {
                 commands::agent_tasks::spawn_scheduler(handle.clone(), pool.clone());
             }
 
+            // Token files left by a crash or power cut must not linger.
+            if let Ok(dir) = commands::agent::ai_dir(&handle, "tmp") {
+                commands::agent_terminal::remove_stale_token_files(&dir);
+            }
+
             // Spawn LAN Auto-Discovery and Embedded Local Server only if setup completed and enabled
             let pool_for_lan = pool.clone();
             let handle_for_lan = handle.clone();
@@ -298,9 +303,9 @@ pub fn run() {
             commands::lan::set_lan_role,
             commands::lan::set_lan_device_name,
             commands::lan::set_lan_auto_connect,
-            commands::lan::connect_lan_parent,
             commands::lan::disconnect_lan_parent,
-            commands::lan::parent_request_connect_child,
+            commands::lan_auth::lan_pairing,
+            commands::lan_auth::lan_revoke_devices,
             commands::lan::test_lan_connection,
             commands::lan::trigger_lan_sync_now,
             commands::lan::clone_from_parent,

@@ -208,6 +208,11 @@ lazy_static! {
     static ref RUNNING: Mutex<HashMap<String, Run>> = Mutex::new(HashMap::new());
 }
 
+/// Whether an Antigravity answer is being written right now.
+pub(crate) fn agy_running() -> bool {
+    RUNNING.lock().map(|r| r.values().any(|run| run.provider == Provider::Agy)).unwrap_or(false)
+}
+
 fn is_running(id: &str) -> bool {
     RUNNING.lock().map(|r| r.contains_key(id)).unwrap_or(false)
 }

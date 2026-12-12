@@ -223,7 +223,7 @@ export default function TerminalModal({ token, providers, onClose, onRefreshProv
         </div>
         <p className="text-[11px] text-dim">
           Ini CLI penuh tanpa batasan chat biasa: ia bisa menjalankan perintah di PC ini sesuai izin yang Anda berikan di dalamnya. Hanya pemilik yang melihat menu ini.
-          Alat toko Kivo tersambung otomatis, dan perubahan data tetap meminta persetujuan di Kivo.
+          Perubahan lewat alat toko Kivo tetap meminta persetujuan, tetapi perintah di terminal ini bisa mengubah data langsung.
         </p>
       </div>
     </Modal>

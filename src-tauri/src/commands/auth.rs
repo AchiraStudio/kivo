@@ -345,7 +345,7 @@ pub async fn get_current_user(token: String, state: State<'_, AppState>) -> Resu
         SELECT u.id, u.name, u.username, u.role, u.permissions, u.branch_id, u.avatar_color, u.workspace_id
         FROM users u
         JOIN local_sessions s ON s.user_id = u.id
-        WHERE s.token = ? AND s.expires_at > datetime('now')
+        WHERE s.token = ? AND datetime(s.expires_at) > datetime('now') AND u.active = 1
     ";
 
     let row = sqlx::query(query)

@@ -11,6 +11,8 @@ export interface OnlineStatus {
   link: string;
   /** Same key, for a PC on the same Wi-Fi. */
   wifiLink: string;
+  /** For phones and browsers: no right to copy or sync the database. */
+  phoneLink: string;
   error: string;
   fixedUrl: string;
   hasTunnelToken: boolean;

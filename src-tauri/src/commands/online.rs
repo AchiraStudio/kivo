@@ -15,6 +15,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
     SqlitePool,
 };
+use crate::commands::lan_auth::{self, Caller, Grant};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -41,7 +42,7 @@ const DEVICE_SETTINGS: &str = "substr(key, 1, 4) = 'lan_' OR substr(key, 1, 7) =
 pub fn is_private_setting(key: &str) -> bool {
     key.starts_with("online_")
         || key.starts_with("smtp_")
-        || matches!(key, "mcp_api_token" | "openai_api_key" | "active_host_token" | "lan_paired_parent_key" | "ai_policy")
+        || matches!(key, "mcp_api_token" | "openai_api_key" | "active_host_token" | "lan_paired_parent_key" | "lan_access_key" | "ai_policy")
 }
 
 pub async fn setting(pool: &SqlitePool, key: &str) -> String {
@@ -83,7 +84,7 @@ async fn access_key(pool: &SqlitePool) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 /// Compares without stopping at the first different character.
-fn same_key(given: Option<&str>, key: &str) -> bool {
+pub fn same_key(given: Option<&str>, key: &str) -> bool {
     match given {
         Some(g) if !key.is_empty() && g.len() == key.len() => {
             g.bytes().zip(key.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
@@ -111,12 +112,24 @@ fn query_key(query: Option<&str>) -> Option<&str> {
 
 /// Guards everything the tunnel can reach.
 pub async fn require_key(AxumState(pool): AxumState<SqlitePool>, req: Request, next: Next) -> Response {
-    let key = setting(&pool, "online_access_key").await;
-    if same_key(header_key(req.headers()), &key) || same_key(cookie_key(req.headers()), &key) {
+    let grant = match lan_auth::grant_for(&pool, header_key(req.headers())).await {
+        Some(grant) => Some(grant),
+        None => lan_auth::grant_for(&pool, cookie_key(req.headers())).await,
+    };
+    if let Some(grant) = grant {
+        if lan_auth::needs_replica(req.uri().path()) && grant != Grant::Replica {
+            return (StatusCode::FORBIDDEN, "Hanya untuk PC kasir.").into_response();
+        }
+        // Every tunnel request arrives from this PC; the visitor's own address is in this header.
+        let ip = req.headers().get("cf-connecting-ip").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        let mut req = req;
+        req.extensions_mut().insert(Caller { ip });
         return next.run(req).await;
     }
     // Opening the link in a browser: remember the key in a cookie and drop it from the address bar.
-    if req.method() == Method::GET && !req.uri().path().starts_with("/api/") && same_key(query_key(req.uri().query()), &key) {
+    let in_link = query_key(req.uri().query()).map(str::to_string);
+    if req.method() == Method::GET && !req.uri().path().starts_with("/api/") && lan_auth::grant_for(&pool, in_link.as_deref()).await.is_some() {
+        let key = in_link.unwrap_or_default();
         let cookie = format!("{COOKIE}={key}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=31536000");
         return (StatusCode::SEE_OTHER, [(header::LOCATION, "/".to_string()), (header::SET_COOKIE, cookie)]).into_response();
     }
@@ -321,11 +334,8 @@ async fn write_export(pool: &SqlitePool, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `GET /api/lan/export_database`. Needs the key even on the local network.
-pub async fn export_database(pool: &SqlitePool, app: &AppHandle, headers: &HeaderMap) -> Response {
-    if !same_key(header_key(headers), &setting(pool, "online_access_key").await) {
-        return (StatusCode::UNAUTHORIZED, "Kunci akses salah").into_response();
-    }
+/// `GET /api/lan/export_database`. Both servers let only a cashier PC's key get here.
+pub async fn export_database(pool: &SqlitePool, app: &AppHandle) -> Response {
     let dir = match crate::db::connection::data_dir(app) {
         Ok(d) => d,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -414,6 +424,8 @@ pub struct OnlineStatus {
     link: String,
     /// Same key, for a PC on the same Wi-Fi.
     wifi_link: String,
+    /// For phones and browsers: opens the app but cannot copy or sync the database.
+    phone_link: String,
     error: String,
     fixed_url: String,
     has_tunnel_token: bool,
@@ -425,6 +437,7 @@ pub async fn online_status(token: String, state: tauri::State<'_, crate::AppStat
     require_manager(token, state.clone()).await?;
     let pool = &state.db_pool;
     let key = access_key(pool).await?;
+    let phone_key = lan_auth::client_key(pool).await?;
     let (phase, url, error) = {
         let t = TUNNEL.lock().map_err(|e| e.to_string())?;
         (t.phase, t.url.clone(), t.error.clone())
@@ -432,6 +445,7 @@ pub async fn online_status(token: String, state: tauri::State<'_, crate::AppStat
     Ok(OnlineStatus {
         link: if phase == "on" && !url.is_empty() { format!("{url}/?key={key}") } else { String::new() },
         wifi_link: format!("http://{}:3699/?key={key}", crate::commands::lan::get_local_ip()),
+        phone_link: if phase == "on" && !url.is_empty() { format!("{url}/?key={phone_key}") } else { String::new() },
         phase: phase.to_string(),
         error,
         fixed_url: setting(pool, "online_fixed_url").await,
@@ -629,6 +643,40 @@ mod tests {
         headers.insert(header::COOKIE, "a=1; kivo_key=abc; b=2".parse().unwrap());
         assert_eq!(cookie_key(&headers), Some("abc"));
         assert_eq!(query_key(Some("x=1&key=abc")), Some("abc"));
+    }
+
+    /// The online gateway, which the tunnel points at. A phone's key must not copy the database there either.
+    #[tokio::test]
+    async fn the_gateway_needs_a_key_and_keeps_phones_out_of_the_database() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE global_settings (key TEXT PRIMARY KEY, value TEXT)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO global_settings VALUES ('online_access_key','replica'), ('lan_access_key','phone')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let router = axum::Router::new()
+            .fallback(|| async { "ok" })
+            .layer(axum::middleware::from_fn_with_state(pool, require_key));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.ok() });
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let status = |path: &'static str, name: &'static str, value: &'static str| {
+            let request = client.get(format!("{base}{path}")).header(name, value);
+            async move { request.send().await.unwrap().status().as_u16() }
+        };
+        for path in ["/", "/api/lan/rpc", "/api/lan/export_database"] {
+            assert_eq!(status(path, KEY_HEADER, "").await, 401, "{path}");
+            assert_eq!(status(path, KEY_HEADER, "wrong").await, 401, "{path}");
+        }
+        for (name, value) in [(KEY_HEADER, "phone"), ("cookie", "kivo_key=phone")] {
+            assert_eq!(status("/api/lan/rpc", name, value).await, 200);
+            assert_eq!(status("/api/lan/export_database", name, value).await, 403);
+            assert_eq!(status("/api/lan/queue/push", name, value).await, 403);
+        }
+        assert_eq!(status("/api/lan/export_database", KEY_HEADER, "replica").await, 200);
+        assert_eq!(status("/?key=phone", "accept", "*/*").await, 303, "opening the link remembers the key");
+        assert_eq!(status("/?key=nope", "accept", "*/*").await, 401);
     }
 
     #[tokio::test]
