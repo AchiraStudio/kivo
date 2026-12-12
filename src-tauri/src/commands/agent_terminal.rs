@@ -89,6 +89,48 @@ mod desktop {
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
+    /// Antigravity runs commands on its own unless told to ask. These rules last for that one session.
+    pub(super) const AGY_ASKS_FIRST: &str = r#"{"permissions":{"ask":["command(*)","write_file(*)","execute_url(*)"]}}"#;
+
+    /// What a new terminal starts on: the chat's model and effort, and a mode that asks before acting.
+    /// The CLI's own settings would otherwise choose, including a mode that acts without asking.
+    pub(super) fn start_flags(provider: &str, model: &str, effort: &str) -> Vec<String> {
+        // These can end up on a `cmd /C` line (npm installs), so only the characters model names use.
+        let safe = |v: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || "-_.[]".contains(c)) && !v.starts_with('-');
+        let model = if safe(model) { model } else { "" };
+        let effort = if safe(effort) { effort } else { "" };
+        let mut flags: Vec<String> = Vec::new();
+        match provider {
+            "claude" => {
+                flags.extend(["--permission-mode", "default"].map(String::from));
+                if !model.is_empty() {
+                    flags.extend(["--model".into(), model.into()]);
+                }
+                if !effort.is_empty() {
+                    flags.extend(["--effort".into(), effort.into()]);
+                }
+            }
+            "codex" => {
+                if !model.is_empty() {
+                    flags.extend(["-m".into(), model.into()]);
+                }
+                if !effort.is_empty() {
+                    flags.extend(["-c".into(), format!("model_reasoning_effort={effort}")]);
+                }
+            }
+            "agy" => {
+                flags.extend(["--settings", AGY_ASKS_FIRST].map(String::from));
+                if !model.is_empty() {
+                    // agy spells the effort as part of the model name.
+                    let name = if effort.is_empty() { model.to_string() } else { format!("{model}-{effort}") };
+                    flags.extend(["--model".into(), name]);
+                }
+            }
+            _ => {}
+        }
+        flags
+    }
+
     /// `.cmd` and `.bat` files (npm installs) cannot be started directly.
     fn builder_for(program: &Path) -> CommandBuilder {
         let is_script = program
@@ -140,6 +182,7 @@ mod desktop {
         provider: &str,
         mode: &str,
         remote: bool,
+        start: (&str, &str),
         grants: &mut Grants,
     ) -> Result<(CommandBuilder, String), String> {
         let workspace: PathBuf = super::super::agent::ai_dir(app, "workspace")?;
@@ -174,6 +217,7 @@ mod desktop {
             _ => {
                 let path = found.ok_or("Aplikasi CLI belum terpasang")?;
                 let mut cb = builder_for(&path);
+                cb.args(start_flags(provider, start.0, start.1));
                 // The Kivo tools, when the MCP server is on. Changes still wait for approval inside Kivo.
                 if let Some(mcp) = super::super::mcp::agent_access(Some(&format!("terminal-{}", id))).await {
                     grants.token = Some(mcp.1.clone());
@@ -215,9 +259,17 @@ mod desktop {
         Ok((cb, title))
     }
 
-    pub async fn open(app: AppHandle, provider: String, mode: String, remote: bool, cols: u16, rows: u16) -> Result<TermInfo, String> {
+    pub async fn open(
+        app: AppHandle,
+        provider: String,
+        mode: String,
+        remote: bool,
+        start: (String, String),
+        cols: u16,
+        rows: u16,
+    ) -> Result<TermInfo, String> {
         let mut grants = Grants::default();
-        let opened = spawn(&app, provider, mode, remote, cols, rows, &mut grants).await;
+        let opened = spawn(&app, provider, mode, remote, start, cols, rows, &mut grants).await;
         if opened.is_err() {
             grants.revoke(&app);
         }
@@ -229,13 +281,14 @@ mod desktop {
         provider: String,
         mode: String,
         remote: bool,
+        start: (String, String),
         cols: u16,
         rows: u16,
         grants: &mut Grants,
     ) -> Result<TermInfo, String> {
         let app = app.clone();
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let (cb, title) = build(&app, &id, &provider, &mode, remote, grants).await?;
+        let (cb, title) = build(&app, &id, &provider, &mode, remote, (&start.0, &start.1), grants).await?;
         let pair = native_pty_system()
             .openpty(PtySize { rows: rows.max(5), cols: cols.max(20), pixel_width: 0, pixel_height: 0 })
             .map_err(|e| format!("Gagal membuat terminal: {}", e))?;
@@ -380,6 +433,8 @@ pub async fn term_open(
     provider: String,
     mode: String,
     remote: Option<bool>,
+    model: Option<String>,
+    effort: Option<String>,
     cols: u16,
     rows: u16,
     state: State<'_, AppState>,
@@ -388,11 +443,12 @@ pub async fn term_open(
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let mode = if ["setup", "login"].contains(&mode.as_str()) { mode } else { "cli".to_string() };
-        desktop::open(app, provider, mode, remote.unwrap_or(false), cols, rows).await
+        let start = (model.unwrap_or_default(), effort.unwrap_or_default());
+        desktop::open(app, provider, mode, remote.unwrap_or(false), start, cols, rows).await
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = (app, provider, mode, remote, cols, rows);
+        let _ = (app, provider, mode, remote, model, effort, cols, rows);
         Err("Terminal hanya tersedia di aplikasi desktop".into())
     }
 }
@@ -465,5 +521,19 @@ mod tests {
         assert_eq!(super::remove_stale_token_files(&dir), 2);
         assert!(dir.join("notes.json").exists() && dir.join("mcp-readme.txt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod flag_tests {
+    use super::desktop::{start_flags, AGY_ASKS_FIRST};
+
+    #[test]
+    fn a_terminal_starts_on_the_chats_model_and_asks_first() {
+        assert_eq!(start_flags("claude", "haiku", "medium"), ["--permission-mode", "default", "--model", "haiku", "--effort", "medium"]);
+        assert_eq!(start_flags("agy", "gemini-4-hydrogen", "medium"), ["--settings", AGY_ASKS_FIRST, "--model", "gemini-4-hydrogen-medium"]);
+        assert_eq!(start_flags("codex", "", ""), Vec::<String>::new());
+        // Nothing that cmd.exe or the CLI would read as more than a name.
+        assert_eq!(start_flags("claude", "haiku & calc", "--dangerously-skip-permissions"), ["--permission-mode", "default"]);
     }
 }

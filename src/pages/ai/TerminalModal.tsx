@@ -79,12 +79,19 @@ function Screen({ token, term, onKey }: { token: string; term: TermInfo; onKey?:
     };
   }, [token, term.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return <div ref={host} className="h-full w-full bg-[#0d1117] rounded-md p-2" aria-label={`Terminal ${term.title}`} />;
+  // The padding sits outside the measured box, or the terminal is sized taller than the room it has.
+  return (
+    <div className="h-full w-full bg-[#0d1117] rounded-md p-2" aria-label={`Terminal ${term.title}`}>
+      <div ref={host} className="h-full w-full overflow-hidden" />
+    </div>
+  );
 }
 
-export default function TerminalModal({ token, providers, onClose, onRefreshProviders, startWith }: {
+export default function TerminalModal({ token, providers, startFor, onClose, onRefreshProviders, startWith }: {
   token: string;
   providers: ProviderInfo[];
+  /** The model and effort a terminal of this assistant starts on. */
+  startFor: (provider: ProviderId) => { model: string; effort: string };
   onClose: () => void;
   onRefreshProviders: () => void;
   startWith?: { provider: ProviderId; mode: TermInfo['mode'] };
@@ -106,7 +113,7 @@ export default function TerminalModal({ token, providers, onClose, onRefreshProv
   const open = async (provider: ProviderId, mode: TermInfo['mode']) => {
     setBusy(true);
     try {
-      const t = await termOpen(token, provider, mode, 100, 30, remote && provider === 'claude');
+      const t = await termOpen(token, provider, mode, 100, 30, remote && provider === 'claude', startFor(provider));
       setTerms((l) => [...l, t]);
       setActive(t.id);
     } catch (e) {

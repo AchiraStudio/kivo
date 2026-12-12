@@ -279,6 +279,15 @@ export default function AIWorkspace() {
   const activeEffort = [effort, access?.defaults?.effort ?? '', 'medium', ...efforts].find(
     (e) => efforts.includes(e) && effortAllowed(e),
   );
+  // A terminal opens on what a new chat with that assistant would use, within the same locks.
+  const terminalStart = (p: ProviderId) => {
+    const models = providers?.find((x) => x.id === p)?.models ?? [];
+    const want = picks[p] ?? (defaults?.provider === p ? defaults : cheapestPick(p, models));
+    const m = models.find((x) => x.id === want.model && modelAllowed(p, x.id)) ?? models.find((x) => modelAllowed(p, x.id));
+    const choices = effortsFor(p, m);
+    const e = [want.effort, 'medium', ...choices].find((v) => choices.includes(v) && ((p === 'agy' && v === '') || allows(limits?.efforts, v)));
+    return { model: m?.id ?? '', effort: e ?? '' };
+  };
   // No picker: the assistant can change data (with approval) unless the owner locked this user to reading.
   const activeMode: Mode = allows(limits?.modes, 'store') ? 'store' : 'read';
   const ready = !!info?.installed && info.signed_in;
@@ -609,7 +618,7 @@ export default function AIWorkspace() {
         />
       )}
       {showTerminal && access?.policy && token && (
-        <TerminalModal token={token} providers={providers ?? []} onRefreshProviders={refreshProviders} onClose={() => setShowTerminal(false)} />
+        <TerminalModal token={token} providers={providers ?? []} startFor={terminalStart} onRefreshProviders={refreshProviders} onClose={() => setShowTerminal(false)} />
       )}
       {showImport && access?.policy && token && (
         <ImportModal

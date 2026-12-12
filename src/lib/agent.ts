@@ -11,7 +11,7 @@ export interface ProviderInfo { id: ProviderId; installed: boolean; signed_in: b
 
 export type Part =
   | { type: 'text'; text: string }
-  | { type: 'tool'; id: string; name: string; detail: string; status: 'running' | 'done' | 'error' }
+  | { type: 'tool'; id: string; name: string; detail: string; status: 'running' | 'done' | 'error' | 'denied' }
   | { type: 'error'; text: string }
   | { type: 'notice'; text: string }
   | { type: 'image'; name: string; file: string }
@@ -150,8 +150,10 @@ export interface UsageGroup { name: string; models: string; buckets: UsageBucket
 export interface Usage { provider: ProviderId; updated_at: string; groups: UsageGroup[]; note: string }
 
 export interface TermInfo { id: string; provider: ProviderId; mode: 'cli' | 'setup' | 'login'; title: string; alive: boolean }
-export const termOpen = (token: string, provider: ProviderId, mode: TermInfo['mode'], cols: number, rows: number, remote = false) =>
-  invoke<TermInfo>('term_open', { token, provider, mode, remote, cols, rows });
+export const termOpen = (
+  token: string, provider: ProviderId, mode: TermInfo['mode'], cols: number, rows: number, remote = false,
+  start?: { model: string; effort: string },
+) => invoke<TermInfo>('term_open', { token, provider, mode, remote, cols, rows, model: start?.model, effort: start?.effort });
 export const termWrite = (token: string, id: string, data: string) => invoke<void>('term_write', { token, id, data });
 export const termResize = (token: string, id: string, cols: number, rows: number) => invoke<void>('term_resize', { token, id, cols, rows });
 export const termAttach = (token: string, id: string) => invoke<{ data: string; end: number }>('term_attach', { token, id });
