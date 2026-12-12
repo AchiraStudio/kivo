@@ -21,6 +21,8 @@ import Composer, { Attachment } from './Composer';
 import HistoryPanel from './HistoryPanel';
 import LockModal from './LockModal';
 import ReportsModal from './ReportsModal';
+import TasksModal from './TasksModal';
+import ImportModal from './ImportModal';
 import NavSidebar from './NavSidebar';
 import ToolsModal from './ToolsModal';
 import { UsageModal } from './Usage';
@@ -92,6 +94,8 @@ export default function AIWorkspace() {
   const [toolsTab, setToolsTab] = useState<'commands' | 'tools' | null>(null);
   const [showLocks, setShowLocks] = useState(false);
   const [showReports, setShowReports] = useState(false);
+  const [showTasks, setShowTasks] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [usage, setUsage] = useState<Partial<Record<ProviderId, Usage>>>({});
   const [showUsage, setShowUsage] = useState(false);
   const [usageBusy, setUsageBusy] = useState(false);
@@ -488,6 +492,8 @@ export default function AIWorkspace() {
             }}
             usage={usage}
             onReports={() => setShowReports(true)}
+            onTasks={access?.policy ? () => setShowTasks(true) : undefined}
+            onImport={access?.policy ? () => setShowImport(true) : undefined}
             onLocks={access?.policy ? () => setShowLocks(true) : undefined}
             onRecheck={refreshProviders}
             checking={checking}
@@ -599,6 +605,19 @@ export default function AIWorkspace() {
           onClose={() => setToolsTab(null)}
         />
       )}
+      {showImport && access?.policy && token && (
+        <ImportModal
+          token={token}
+          providers={providers ?? []}
+          onClose={() => setShowImport(false)}
+          onImported={() => {
+            setShowImport(false);
+            setShowHistory(true);
+            refreshList();
+          }}
+        />
+      )}
+      {showTasks && access?.policy && token && <TasksModal token={token} providers={providers ?? []} onClose={() => setShowTasks(false)} />}
       {showReports && token && <ReportsModal token={token} owner={!!access?.policy} onClose={() => setShowReports(false)} />}
       {showLocks && access?.policy && token && (
         <LockModal

@@ -149,6 +149,45 @@ export interface UsageBucket { window: '5h' | 'weekly'; remaining: number; reset
 export interface UsageGroup { name: string; models: string; buckets: UsageBucket[] }
 export interface Usage { provider: ProviderId; updated_at: string; groups: UsageGroup[]; note: string }
 
+export interface ImportCandidate { id: string; title: string; updated_at: string; messages: number; folder: string; imported: boolean }
+export const listImportable = (token: string, provider: ProviderId) => invoke<ImportCandidate[]>('import_list', { token, provider });
+export const importChats = (token: string, provider: ProviderId, ids: string[]) =>
+  invoke<number>('import_chats', { token, provider, ids });
+
+export interface Task {
+  id: string;
+  name: string;
+  prompt: string;
+  provider: ProviderId;
+  model: string;
+  effort: string;
+  time: string;
+  /** 0 = Monday ... 6 = Sunday; empty means every day. */
+  days: number[];
+  email_to: string;
+  enabled: boolean;
+  owner: string;
+  branch_id: string;
+  last_run_on: string;
+  last_run_at: string;
+  last_status: '' | 'ok' | 'warn' | 'error' | 'running';
+  last_message: string;
+  last_result: string;
+}
+export interface EmailSettings { host: string; port: number; username: string; from: string; security: 'starttls' | 'tls'; hasPassword: boolean }
+export const SALES_REPORT_PROMPT =
+  'Buat laporan penjualan harian toko untuk hari ini. Pakai alat kivo: get_sales_summary untuk total penjualan dan jumlah transaksi, get_sales_by_payment_method untuk rincian pembayaran, get_top_selling_items untuk 5 barang terlaris, dan get_low_stock_alerts untuk barang yang hampir habis. Tulis ringkas dalam Bahasa Indonesia: total penjualan, jumlah transaksi, metode pembayaran, barang terlaris, lalu barang yang perlu dibeli lagi.';
+export const listTasks = (token: string) => invoke<Task[]>('task_list', { token });
+export const saveTask = (token: string, task: Partial<Task>) => invoke<Task>('task_save', { token, task });
+export const deleteTask = (token: string, id: string) => invoke<void>('task_delete', { token, id });
+export const runTaskNow = (token: string, id: string) => invoke<void>('task_run_now', { token, id });
+export const getEmailSettings = (token: string) => invoke<EmailSettings>('task_email_get', { token });
+export const saveEmailSettings = (
+  token: string,
+  settings: { host: string; port: number; username: string; password: string; from: string; security: string },
+) => invoke<void>('task_email_save', { token, settings });
+export const testEmail = (token: string, to: string) => invoke<void>('task_email_test', { token, to });
+
 export type ReportKind = 'bug' | 'feature' | 'fix';
 export interface Report {
   id: string;

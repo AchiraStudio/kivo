@@ -72,6 +72,7 @@ pub fn run() {
                     )
                     .await;
                 });
+                commands::agent_tasks::spawn_scheduler(handle.clone(), pool.clone());
             }
 
             // Spawn LAN Auto-Discovery and Embedded Local Server only if setup completed and enabled
@@ -317,6 +318,15 @@ pub fn run() {
             commands::agent::agent_stop,
             commands::agent_images::agent_image,
             commands::agent_images::agent_fetch_image,
+            commands::agent_import::import_list,
+            commands::agent_import::import_chats,
+            commands::agent_tasks::task_list,
+            commands::agent_tasks::task_save,
+            commands::agent_tasks::task_delete,
+            commands::agent_tasks::task_run_now,
+            commands::agent_tasks::task_email_get,
+            commands::agent_tasks::task_email_save,
+            commands::agent_tasks::task_email_test,
             commands::agent_reports::report_add,
             commands::agent_reports::report_submit,
             commands::agent_reports::report_open_github,

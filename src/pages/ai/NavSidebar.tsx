@@ -1,6 +1,6 @@
 // Left column of the AI window: search, main actions, which CLI is in use, theme and account.
 import type { ReactNode, RefObject } from 'react';
-import { Flag, Gauge, History, Lock, Moon, Plus, RefreshCw, Search, SquareSlash, Sun, Wrench } from 'lucide-react';
+import { CalendarClock, DownloadCloud, Flag, Gauge, History, Lock, Moon, Plus, RefreshCw, Search, SquareSlash, Sun, Wrench } from 'lucide-react';
 import { useTheme } from '../../components/ThemeProvider';
 import { PROVIDER_IDS, PROVIDERS, ProviderId, ProviderInfo, Usage } from '../../lib/agent';
 import { UsageSummary } from './Usage';
@@ -19,6 +19,10 @@ interface Props {
   onTools: () => void;
   onUsage: () => void;
   onReports: () => void;
+  /** Only the owner gets this. */
+  onTasks?: () => void;
+  /** Only the owner gets this. */
+  onImport?: () => void;
   usage: Partial<Record<ProviderId, Usage>>;
   /** Only the owner gets this. */
   onLocks?: () => void;
@@ -74,6 +78,8 @@ export default function NavSidebar(props: Props) {
         <NavItem icon={<Wrench size={17} />} onClick={props.onTools}>Alat toko</NavItem>
         <NavItem icon={<Gauge size={17} />} onClick={props.onUsage}>Pemakaian & limit</NavItem>
         <NavItem icon={<Flag size={17} />} onClick={props.onReports}>Laporan</NavItem>
+        {props.onTasks && <NavItem icon={<CalendarClock size={17} />} onClick={props.onTasks}>Tugas harian</NavItem>}
+        {props.onImport && <NavItem icon={<DownloadCloud size={17} />} onClick={props.onImport}>Impor riwayat</NavItem>}
 
         <p className="px-3 pt-4 pb-1 text-xs font-semibold text-dim">Asisten</p>
         {PROVIDER_IDS.map((id) => {

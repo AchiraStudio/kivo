@@ -34,12 +34,13 @@ const CLOUDFLARED_URL: &str =
 
 /// global_settings rows that describe one particular PC. A database copy never carries them over,
 /// so the receiving PC keeps its own connection, keys and AI locks.
-const DEVICE_SETTINGS: &str = "substr(key, 1, 4) = 'lan_' OR substr(key, 1, 7) = 'online_' \
+const DEVICE_SETTINGS: &str = "substr(key, 1, 4) = 'lan_' OR substr(key, 1, 7) = 'online_' OR substr(key, 1, 5) = 'smtp_' \
     OR key IN ('mcp_api_token', 'ai_policy', 'active_host_token', 'openai_api_key')";
 
 /// Settings another device may neither read nor change.
 pub fn is_private_setting(key: &str) -> bool {
     key.starts_with("online_")
+        || key.starts_with("smtp_")
         || matches!(key, "mcp_api_token" | "openai_api_key" | "active_host_token" | "lan_paired_parent_key" | "ai_policy")
 }
 

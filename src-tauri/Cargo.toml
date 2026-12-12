@@ -37,6 +37,8 @@ tower-http = { version = "0.5", features = ["cors"] }
 lazy_static = "1.5"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# Daily tasks e-mail their result; desktop only (nothing schedules on a phone).
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "native-tls", "builder", "hostname"] }
 open = "5"
 tauri = { version = "2", features = ["devtools"] }
 

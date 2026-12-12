@@ -124,7 +124,10 @@ pub struct Session {
     pub summary: String,
     /// Whether the CLI reported usage during the current run.
     #[serde(skip)]
-    usage_seen: bool,
+    pub(crate) usage_seen: bool,
+    /// Where an imported chat came from, e.g. `claude:<id>`; empty for chats made in Kivo.
+    #[serde(default)]
+    pub source: String,
 }
 
 /// Asked of the CLI to condense a long conversation before it is replaced by a fresh one.
@@ -185,7 +188,7 @@ fn read_session(path: &Path) -> Result<Session, String> {
 }
 
 /// Write to a temp file then rename, so a crash mid-write never leaves half a chat.
-fn save_session(app: &AppHandle, session: &Session) -> Result<(), String> {
+pub(crate) fn save_session(app: &AppHandle, session: &Session) -> Result<(), String> {
     let path = session_path(app, &session.id)?;
     let tmp = path.with_extension("tmp");
     let text = serde_json::to_string(session).map_err(|e| e.to_string())?;
@@ -867,6 +870,7 @@ pub async fn agent_send(
             context_tokens: 0,
             summary: String::new(),
             usage_seen: false,
+            source: String::new(),
         },
     };
     if request.compact && session.cli_id.is_none() {
@@ -929,6 +933,106 @@ pub async fn agent_send(
             Err(e)
         }
     }
+}
+
+/// Marks an error that only means "try again later", so a scheduled task is not marked as failed.
+pub(crate) const BUSY: &str = "sibuk:";
+
+/// Run one message to the end with no window and nobody to answer questions: the assistant may only read.
+/// The chat is kept under `owner`, so the run shows up in their history. Returns the assistant's answer.
+pub(crate) async fn run_headless(
+    app: &AppHandle,
+    provider_id: &str,
+    model: &str,
+    effort: &str,
+    prompt: &str,
+    title: &str,
+    owner: &str,
+    branch_id: &str,
+) -> Result<String, String> {
+    let provider = Provider::parse(provider_id)?;
+    let path = find_binary(app, provider.id()).ok_or("Aplikasi CLI belum terpasang")?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut session = Session {
+        id: Uuid::new_v4().to_string(),
+        owner: owner.into(),
+        provider: provider.id().into(),
+        title: title.chars().take(60).collect(),
+        cli_id: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        messages: Vec::new(),
+        running: false,
+        model: model.into(),
+        effort: effort.into(),
+        mode: "read".into(),
+        commands: Vec::new(),
+        context_tokens: 0,
+        summary: String::new(),
+        usage_seen: false,
+            source: String::new(),
+    };
+    let request = SendRequest {
+        session_id: None,
+        token: String::new(),
+        provider: provider.id().into(),
+        prompt: prompt.into(),
+        model: model.into(),
+        effort: effort.into(),
+        mode: "read".into(),
+        web: false,
+        disabled_tools: Vec::new(),
+        compact_at: 0,
+        compact: false,
+        images: Vec::new(),
+        files: Vec::new(),
+    };
+    let mcp = super::mcp::agent_access(None).await.ok_or("Server MCP Kivo mati. Nyalakan di Pengaturan → MCP Server.")?;
+    {
+        let mut running = RUNNING.lock().map_err(|e| e.to_string())?;
+        if provider == Provider::Agy && running.values().any(|r| r.provider == Provider::Agy) {
+            return Err(format!("{} Antigravity sedang menjawab di chat lain", BUSY));
+        }
+        running.insert(session.id.clone(), Run { pid: 0, provider, stopped: false });
+    }
+    if let Err(e) = start(app, provider, &path, &request, &mut session, &mcp, branch_id, now, None).await {
+        if let Ok(mut running) = RUNNING.lock() {
+            running.remove(&session.id);
+        }
+        return Err(e);
+    }
+    let file = session_path(app, &session.id)?;
+    let deadline = Instant::now() + Duration::from_secs(20 * 60);
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let finished = RUNNING.lock().map(|r| !r.contains_key(&session.id)).unwrap_or(true);
+        if finished {
+            break;
+        }
+        if Instant::now() > deadline {
+            let pid = RUNNING.lock().ok().and_then(|mut r| r.get_mut(&session.id).map(|run| { run.stopped = true; run.pid })).unwrap_or(0);
+            kill_tree(pid);
+            return Err("Asisten tidak selesai dalam 20 menit".into());
+        }
+    }
+    let done = read_session(&file)?;
+    answer_of(&done)
+}
+
+/// The text of the last assistant message, or its error.
+fn answer_of(session: &Session) -> Result<String, String> {
+    let last = session.messages.iter().rev().find(|m| m.role == "assistant").ok_or("Asisten tidak menjawab")?;
+    let text: String = last
+        .parts
+        .iter()
+        .filter_map(|p| if let Part::Text { text } = p { Some(text.as_str()) } else { None })
+        .collect::<Vec<_>>()
+        .join("");
+    if !text.trim().is_empty() {
+        return Ok(text.trim().to_string());
+    }
+    let error = last.parts.iter().find_map(|p| if let Part::Error { text } = p { Some(text.clone()) } else { None });
+    Err(error.unwrap_or_else(|| "Asisten berhenti tanpa jawaban".into()))
 }
 
 fn start_boxed<'a>(
@@ -1466,6 +1570,7 @@ mod tests {
             context_tokens: 0,
             summary: String::new(),
             usage_seen: false,
+            source: String::new(),
         }
     }
 
