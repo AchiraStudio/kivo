@@ -204,45 +204,41 @@ pub async fn get_sales_by_payment_method(
         .map_err(|e| e.to_string())
 }
 
-/// Laporan Valuasi Stok — Current stock with HPP value
-#[tauri::command]
-pub async fn get_stock_valuation(
-    branch_id: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<StockValuationRow>, String> {
-    let query = r#"
+/// SQLite types each value on its own: a bare `0` is an INTEGER and sqlx refuses to read an INTEGER as f64, which
+/// broke the report for shops whose items had no costed purchase yet. Everything numeric is cast to REAL.
+const STOCK_VALUATION_SQL: &str = r#"
         SELECT
             i.name                          AS item_name,
             i.sku,
             cat.name                        AS category_name,
             iu.unit_name,
-            COALESCE(SUM(
+            CAST(COALESCE(SUM(
                 CASE sl.direction
                     WHEN 'in'  THEN  sl.qty_change
                     WHEN 'out' THEN -sl.qty_change
                     ELSE 0
                 END
-            ), 0)                           AS current_qty,
-            COALESCE(
+            ), 0.0) AS REAL)                AS current_qty,
+            CAST(COALESCE(
                 (SELECT sl2.hpp_value
                  FROM stock_ledger sl2
                  WHERE sl2.item_id = i.id AND sl2.branch_id = ? AND sl2.hpp_value IS NOT NULL AND sl2.hpp_value > 0
                  ORDER BY sl2.created_at DESC LIMIT 1),
-                0
-            )                               AS avg_hpp,
-            COALESCE(SUM(
+                0.0
+            ) AS REAL)                      AS avg_hpp,
+            CAST(COALESCE(SUM(
                 CASE sl.direction
                     WHEN 'in'  THEN  sl.qty_change
                     WHEN 'out' THEN -sl.qty_change
                     ELSE 0
                 END
-            ), 0) * COALESCE(
+            ), 0.0) * COALESCE(
                 (SELECT sl3.hpp_value
                  FROM stock_ledger sl3
                  WHERE sl3.item_id = i.id AND sl3.branch_id = ? AND sl3.hpp_value IS NOT NULL AND sl3.hpp_value > 0
                  ORDER BY sl3.created_at DESC LIMIT 1),
-                0
-            )                               AS total_value
+                0.0
+            ) AS REAL)                      AS total_value
         FROM items i
         LEFT JOIN item_units iu  ON iu.item_id = i.id AND iu.is_base = 1
         LEFT JOIN categories cat ON cat.id = i.category_id
@@ -252,6 +248,14 @@ pub async fn get_stock_valuation(
         HAVING current_qty > 0
         ORDER BY total_value DESC
     "#;
+
+/// Laporan Valuasi Stok — Current stock with HPP value
+#[tauri::command]
+pub async fn get_stock_valuation(
+    branch_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<StockValuationRow>, String> {
+    let query = STOCK_VALUATION_SQL;
 
     sqlx::query_as::<_, StockValuationRow>(query)
         .bind(&branch_id)
@@ -817,3 +821,36 @@ pub async fn get_daily_sales_recap(
         .map_err(|e| e.to_string())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn stock_valuation_reads_items_that_have_no_costed_purchase_yet() {
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        for ddl in [
+            "CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT)",
+            "CREATE TABLE items (id TEXT PRIMARY KEY, name TEXT, sku TEXT, category_id TEXT, is_active INTEGER DEFAULT 1)",
+            "CREATE TABLE item_units (id TEXT PRIMARY KEY, item_id TEXT, unit_name TEXT, is_base INTEGER)",
+            "CREATE TABLE stock_ledger (item_id TEXT, unit_id TEXT, branch_id TEXT, direction TEXT, qty_change INTEGER, hpp_value INTEGER, created_at TEXT)",
+            "INSERT INTO items (id, name, sku) VALUES ('free', 'Tanpa harga beli', 'A'), ('costed', 'Ada harga beli', 'B')",
+            "INSERT INTO item_units VALUES ('u1', 'free', 'pcs', 1), ('u2', 'costed', 'pcs', 1)",
+            // Whole numbers in INTEGER columns, and no costed entry at all for the first item.
+            "INSERT INTO stock_ledger VALUES ('free', 'u1', 'b1', 'in', 5, 0, '2026-01-01'), ('costed', 'u2', 'b1', 'in', 10, 3000, '2026-01-01')",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+        let rows = sqlx::query_as::<_, StockValuationRow>(STOCK_VALUATION_SQL)
+            .bind("b1")
+            .bind("b1")
+            .bind("b1")
+            .fetch_all(&pool)
+            .await
+            .expect("the valuation must decode whatever types SQLite stored");
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].item_name.as_str(), rows[0].current_qty, rows[0].avg_hpp, rows[0].total_value), ("Ada harga beli", 10.0, 3000.0, 30000.0));
+        assert_eq!((rows[1].avg_hpp, rows[1].total_value), (0.0, 0.0));
+    }
+}
