@@ -27,6 +27,7 @@ use super::agent_approval;
 use super::agent_files::{self, FileIn};
 use super::agent_images::{self, ImageIn};
 use super::agent_policy;
+use super::agent_reports;
 use super::agent_usage;
 
 const EVENT: &str = "kivo:agent";
@@ -566,7 +567,8 @@ fn instructions(branch_id: &str, mode: &str) -> String {
          Reply in the language the user writes in, and keep it short and clear for a shop owner, not a programmer. \
          You can change store data with the kivo tools. Just call the tool: Kivo itself shows the user what will change and asks for approval, so do not ask for permission in the chat first. \
          Every approval is a question to the user, so ask for as few as possible: use the bulk tools (bulk_add_items, bulk_update_items, bulk_stock_opname) with every row in ONE call instead of one call per item, and preview with dry_run when it is offered (previews need no approval). \
-         If the user turns a change down, do not try it again or work around it; say what was not done and ask what they want instead.",
+         If the user turns a change down, do not try it again or work around it; say what was not done and ask what they want instead. \
+         When a Kivo tool keeps failing or gives a wrong result, when the user reports a problem, or when the user asks for something Kivo cannot do yet, file it once with the report_issue tool (kind bug, feature or fix) and tell the user it was reported.",
         branch
     );
     if mode != "store" {
@@ -1047,6 +1049,17 @@ async fn start(
             .and_then(|r| r.get(&live.id).map(|run| run.stopped))
             .unwrap_or(false);
         finish(&mut live, ok, stopped, &stderr_text);
+        // A run that ended in an error is filed for the people who maintain Kivo; stopping it yourself is not one.
+        if !stopped {
+            let failure = reply(&mut live).and_then(|parts| {
+                parts.iter().find_map(|p| if let Part::Error { text } = p { Some(text.clone()) } else { None })
+            });
+            if let Some(text) = failure {
+                if let Ok(folder) = ai_dir(&app, "reports") {
+                    agent_reports::add_failed_run(&folder, provider.id(), &text);
+                }
+            }
+        }
         if compacting {
             if ok && !stopped {
                 summarize_into_session(&mut live, context_before);

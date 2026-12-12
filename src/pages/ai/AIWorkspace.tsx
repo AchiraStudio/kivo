@@ -20,6 +20,7 @@ import ContextMeter from './ContextMeter';
 import Composer, { Attachment } from './Composer';
 import HistoryPanel from './HistoryPanel';
 import LockModal from './LockModal';
+import ReportsModal from './ReportsModal';
 import NavSidebar from './NavSidebar';
 import ToolsModal from './ToolsModal';
 import { UsageModal } from './Usage';
@@ -90,6 +91,7 @@ export default function AIWorkspace() {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [toolsTab, setToolsTab] = useState<'commands' | 'tools' | null>(null);
   const [showLocks, setShowLocks] = useState(false);
+  const [showReports, setShowReports] = useState(false);
   const [usage, setUsage] = useState<Partial<Record<ProviderId, Usage>>>({});
   const [showUsage, setShowUsage] = useState(false);
   const [usageBusy, setUsageBusy] = useState(false);
@@ -485,6 +487,7 @@ export default function AIWorkspace() {
               setShowUsage(true);
             }}
             usage={usage}
+            onReports={() => setShowReports(true)}
             onLocks={access?.policy ? () => setShowLocks(true) : undefined}
             onRecheck={refreshProviders}
             checking={checking}
@@ -596,6 +599,7 @@ export default function AIWorkspace() {
           onClose={() => setToolsTab(null)}
         />
       )}
+      {showReports && token && <ReportsModal token={token} owner={!!access?.policy} onClose={() => setShowReports(false)} />}
       {showLocks && access?.policy && token && (
         <LockModal
           access={access}

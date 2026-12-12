@@ -19,6 +19,7 @@ pub mod agent_approval;
 pub mod agent_files;
 pub mod agent_images;
 pub mod agent_policy;
+pub mod agent_reports;
 pub mod agent_usage;
 pub mod legacy;
 pub mod online;

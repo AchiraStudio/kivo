@@ -149,6 +149,34 @@ export interface UsageBucket { window: '5h' | 'weekly'; remaining: number; reset
 export interface UsageGroup { name: string; models: string; buckets: UsageBucket[] }
 export interface Usage { provider: ProviderId; updated_at: string; groups: UsageGroup[]; note: string }
 
+export type ReportKind = 'bug' | 'feature' | 'fix';
+export interface Report {
+  id: string;
+  kind: ReportKind;
+  title: string;
+  details: string;
+  status: 'open' | 'done';
+  source: 'agent' | 'auto' | 'user';
+  reporter: string;
+  provider: string;
+  app_version: string;
+  created_at: string;
+  updated_at: string;
+  count: number;
+}
+export const REPORT_KINDS: { id: ReportKind; label: string }[] = [
+  { id: 'bug', label: 'Bug' },
+  { id: 'feature', label: 'Permintaan fitur' },
+  { id: 'fix', label: 'Perbaikan' },
+];
+export const REPORT_SOURCE: Record<Report['source'], string> = { agent: 'Dilaporkan AI', auto: 'Otomatis', user: 'Pengguna' };
+export const addReport = (token: string, kind: ReportKind, title: string, details: string) =>
+  invoke<Report>('report_add', { token, kind, title, details });
+export const listReports = (token: string) => invoke<Report[]>('report_list', { token });
+export const setReportStatus = (token: string, id: string, status: 'open' | 'done') =>
+  invoke<void>('report_set_status', { token, id, status });
+export const deleteReport = (token: string, id: string) => invoke<void>('report_delete', { token, id });
+
 export const getUsage = (provider: ProviderId) => invoke<Usage>('agent_usage', { provider });
 /** Claude Code has to send one tiny test message to give a current number. */
 export const refreshUsage = (provider: ProviderId) => invoke<Usage>('agent_usage_refresh', { provider });

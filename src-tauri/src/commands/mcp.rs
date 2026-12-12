@@ -92,7 +92,7 @@ pub fn is_blocked_admin_tool(name: &str) -> bool {
 /// Tools a read-only caller may use. Matching by prefix means a new tool is blocked until
 /// its name says it only reads.
 fn is_read_only_tool(name: &str) -> bool {
-    ["get_", "search_", "list_"].iter().any(|p| name.starts_with(p))
+    ["get_", "search_", "list_"].iter().any(|p| name.starts_with(p)) || name == "report_issue"
 }
 
 /// URL and token for the built-in AI assistant, or `None` when the MCP server is off.
@@ -1119,6 +1119,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
     ];
     tools.extend(super::mcp_ext::definitions());
+    tools.extend(super::agent_reports::tool_definitions());
     tools
 }
 
@@ -1385,6 +1386,10 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
         .unwrap_or("branch_001")
         .to_string();
 
+    if super::agent_reports::is_tool(name) {
+        return super::agent::ai_dir(&ctx.app_handle, "reports")
+            .and_then(|folder| super::agent_reports::run_tool(&folder, name, args));
+    }
     if let Some(result) =
         super::mcp_ext::execute(&ctx.pool, &ctx.app_handle, name, args, &branch_id).await
     {

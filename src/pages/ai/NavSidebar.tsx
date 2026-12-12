@@ -1,6 +1,6 @@
 // Left column of the AI window: search, main actions, which CLI is in use, theme and account.
 import type { ReactNode, RefObject } from 'react';
-import { Gauge, History, Lock, Moon, Plus, RefreshCw, Search, SquareSlash, Sun, Wrench } from 'lucide-react';
+import { Flag, Gauge, History, Lock, Moon, Plus, RefreshCw, Search, SquareSlash, Sun, Wrench } from 'lucide-react';
 import { useTheme } from '../../components/ThemeProvider';
 import { PROVIDER_IDS, PROVIDERS, ProviderId, ProviderInfo, Usage } from '../../lib/agent';
 import { UsageSummary } from './Usage';
@@ -18,6 +18,7 @@ interface Props {
   onCommands: () => void;
   onTools: () => void;
   onUsage: () => void;
+  onReports: () => void;
   usage: Partial<Record<ProviderId, Usage>>;
   /** Only the owner gets this. */
   onLocks?: () => void;
@@ -72,6 +73,7 @@ export default function NavSidebar(props: Props) {
         <NavItem icon={<SquareSlash size={17} />} onClick={props.onCommands}>Perintah</NavItem>
         <NavItem icon={<Wrench size={17} />} onClick={props.onTools}>Alat toko</NavItem>
         <NavItem icon={<Gauge size={17} />} onClick={props.onUsage}>Pemakaian & limit</NavItem>
+        <NavItem icon={<Flag size={17} />} onClick={props.onReports}>Laporan</NavItem>
 
         <p className="px-3 pt-4 pb-1 text-xs font-semibold text-dim">Asisten</p>
         {PROVIDER_IDS.map((id) => {
