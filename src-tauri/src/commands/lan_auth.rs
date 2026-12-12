@@ -300,7 +300,7 @@ fn new_code() -> String {
     uuid::Uuid::new_v4().as_bytes().iter().take(8).map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
 }
 
-/// The code on screen and how long it still works, replaced once it has run out.
+/// The code on screen and how long it still works, replaced once it has been used or has run out.
 pub fn current_code() -> (String, u64) {
     let mut slot = CODE.lock().unwrap_or_else(|e| e.into_inner());
     match slot.as_ref() {
@@ -325,13 +325,12 @@ fn check_code(ip: &str, given: &str) -> Result<(), &'static str> {
         return Err(TOO_MANY);
     }
     let given: String = given.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
-    let ok = CODE
-        .lock()
-        .ok()
-        .and_then(|c| c.as_ref().filter(|(_, since)| since.elapsed() < CODE_LIFE).map(|(code, _)| same_key(Some(&given), code)))
-        .unwrap_or(false);
-    if ok {
-        return Ok(());
+    // Checked and used up under one lock, so two devices cannot both get in with it.
+    if let Ok(mut slot) = CODE.lock() {
+        if slot.as_ref().is_some_and(|(code, since)| since.elapsed() < CODE_LIFE && same_key(Some(&given), code)) {
+            *slot = None;
+            return Ok(());
+        }
     }
     failed(&bucket);
     // Many wrong guesses from many addresses: the code is no longer worth trusting.
@@ -518,6 +517,8 @@ mod tests {
         let (code, left) = current_code();
         assert!(code.len() == 8 && left > 0);
         assert!(check_code("10.0.0.1", &code.to_lowercase()).is_ok());
+        assert!(check_code("10.0.0.4", &code).is_err(), "a code lets one device in");
+        let (code, _) = current_code();
         for _ in 0..5 {
             assert!(check_code("10.0.0.2", "00000000").is_err());
         }

@@ -11,33 +11,23 @@ import { toast } from '../ui/Toast';
 export default function PairingCard({ revocable = false, onRevoked }: { revocable?: boolean; onRevoked?: () => void }) {
   const token = useAuthStore((s) => s.token);
   const [pairing, setPairing] = useState<Pairing | null>(null);
-  const [left, setLeft] = useState(0);
   const [confirm, setConfirm] = useState(false);
 
   const load = useCallback(async () => {
     if (!token || isRemoteClient()) return;
     try {
-      const next = await getLanPairing(token);
-      setPairing(next);
-      setLeft(next.secondsLeft);
+      setPairing(await getLanPairing(token));
     } catch {
       setPairing(null); // only the owner or an admin may connect devices
     }
   }, [token]);
 
+  // Asked every second: the code changes as soon as a device uses it, not only when it runs out.
   useEffect(() => {
     load();
-  }, [load]);
-
-  useEffect(() => {
-    if (!pairing) return;
-    const id = setInterval(() => setLeft((s) => Math.max(0, s - 1)), 1000);
+    const id = setInterval(load, 1000);
     return () => clearInterval(id);
-  }, [pairing]);
-
-  useEffect(() => {
-    if (pairing && left === 0) load();
-  }, [pairing, left, load]);
+  }, [load]);
 
   if (!pairing) return null;
 
@@ -70,7 +60,7 @@ export default function PairingCard({ revocable = false, onRevoked }: { revocabl
         {pairing.code.slice(0, 4)} {pairing.code.slice(4)}
       </p>
       <p className="text-[11px] text-dim text-center tnum">
-        Kode berganti dalam {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+        Untuk satu perangkat. Kode berganti dalam {Math.floor(pairing.secondsLeft / 60)}:{String(pairing.secondsLeft % 60).padStart(2, '0')}
       </p>
       {revocable && (
         <Button type="button" variant="outline" size="sm" onClick={() => setConfirm(true)}>
