@@ -395,6 +395,7 @@ pub async fn import_chats(
             summary: String::new(),
             usage_seen: false,
             source,
+            schema: super::agent::SESSION_SCHEMA,
         };
         super::agent::save_session(&app, &session)?;
         added += 1;

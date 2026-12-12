@@ -17,6 +17,7 @@ pub mod lan;
 pub mod lan_auth;
 pub mod agent;
 pub mod agent_approval;
+pub mod agent_domain;
 pub mod agent_files;
 pub mod agent_images;
 pub mod agent_import;
