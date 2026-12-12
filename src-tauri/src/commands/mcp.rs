@@ -96,13 +96,29 @@ fn is_read_only_tool(name: &str) -> bool {
 }
 
 /// URL and token for the built-in AI assistant, or `None` when the MCP server is off.
-pub(crate) async fn agent_access(allow_changes: bool) -> Option<(String, String)> {
+///
+/// With `changes_for` (a chat id) the token is one made for that run alone: it may call tools that
+/// change data, but each change waits for the user's approval (see `agent_approval`). Hand it back
+/// with `agent_approval::release` when the run ends.
+pub(crate) async fn agent_access(changes_for: Option<&str>) -> Option<(String, String)> {
     let rt = MCP_RUNTIME.read().await;
     if !rt.running {
         return None;
     }
-    let token = if allow_changes { &rt.token } else { &rt.read_only_token };
-    Some((format!("http://127.0.0.1:{}/mcp", rt.port), token.clone()))
+    let token = match changes_for {
+        Some(session) => super::agent_approval::mint(session),
+        None => rt.read_only_token.clone(),
+    };
+    Some((format!("http://127.0.0.1:{}/mcp", rt.port), token))
+}
+
+fn bearer_of(headers: &HeaderMap) -> String {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default()
 }
 
 async fn ensure_mcp_token(pool: &SqlitePool) -> String {
@@ -304,7 +320,10 @@ async fn handle_mcp_rpc(
         (rt.token.clone(), rt.read_only_token.clone())
     };
 
-    let full_access = check_bearer_auth(&headers, &expected_token);
+    let bearer = bearer_of(&headers);
+    // One run of the built-in assistant: may change data, but only after the user agrees.
+    let agent_run = super::agent_approval::is_agent_token(&bearer);
+    let full_access = agent_run || check_bearer_auth(&headers, &expected_token);
     if !full_access && !check_bearer_auth(&headers, &read_only_token) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -422,7 +441,7 @@ async fn handle_mcp_rpc(
                 return rpc_ok(
                     id,
                     json!({
-                        "content": [{ "type": "text", "text": "Error: read-only access. Ask the user to pick the permission mode 'Boleh ubah data'." }],
+                        "content": [{ "type": "text", "text": "Error: this connection can only read." }],
                         "isError": true
                     }),
                 );
@@ -435,6 +454,17 @@ async fn handle_mcp_rpc(
             }
 
             let is_write = is_write_tool(tool_name);
+            // Anything that is not plainly a read needs approval, even a tool missing from the write list.
+            if agent_run && !is_read_only_tool(tool_name) && !super::agent_approval::is_preview(tool_name, &args) {
+                if let Err(message) =
+                    super::agent_approval::ask(&ctx.app_handle, &ctx.pool, &bearer, tool_name, &args).await
+                {
+                    return rpc_ok(
+                        id,
+                        json!({ "content": [{ "type": "text", "text": format!("Error: {}", message) }], "isError": true }),
+                    );
+                }
+            }
             match execute_mcp_tool(&ctx, tool_name, &args).await {
                 Ok(result) => {
                     if is_write {

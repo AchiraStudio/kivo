@@ -326,6 +326,8 @@ pub fn run() {
             commands::online::online_connect,
             commands::online::online_copy_database,
             commands::online::restart_app,
+            commands::agent_approval::agent_approvals,
+            commands::agent_approval::agent_approval_resolve,
             commands::agent_policy::agent_access,
             commands::agent_policy::agent_set_policy,
 

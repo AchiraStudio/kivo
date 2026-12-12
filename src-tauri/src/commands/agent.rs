@@ -4,9 +4,9 @@
 //! tools, streams the answer to the UI, and writes every chat to disk while it arrives, so closing
 //! the window never loses progress.
 //!
-//! Permission modes: `read` and `plan` can only look, `store` can change store data, and none of
-//! those three gets a shell or files. `full` gives the CLI everything it has on this PC.
-//! Who may pick what is decided in `agent_policy`.
+//! Permission modes: `read` can only look, `store` can change store data after the user approves
+//! each change (`agent_approval`). Neither gets a shell or files on this PC.
+//! Who may use which is decided in `agent_policy`; the UI has no mode picker.
 
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use uuid::Uuid;
 
+use super::agent_approval;
 use super::agent_files::{self, FileIn};
 use super::agent_images::{self, ImageIn};
 use super::agent_policy;
@@ -495,12 +496,14 @@ pub fn agent_delete_session(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn agent_stop(id: String) -> Result<(), String> {
+pub fn agent_stop(app: AppHandle, id: String) -> Result<(), String> {
     let mut running = RUNNING.lock().map_err(|e| e.to_string())?;
     if let Some(run) = running.get_mut(&id) {
         run.stopped = true;
         kill_tree(run.pid);
     }
+    drop(running);
+    agent_approval::cancel_session(&app, &id);
     Ok(())
 }
 
@@ -518,6 +521,8 @@ pub struct SendRequest {
     pub model: String,
     #[serde(default)]
     pub effort: String,
+    /// Ignored: the mode follows the owner's rules (`agent_policy::effective_mode`).
+    #[serde(default)]
     pub mode: String,
     pub web: bool,
     /// Store tools the user switched off.
@@ -538,12 +543,8 @@ pub struct SendRequest {
 }
 
 impl SendRequest {
-    fn full(&self) -> bool {
-        self.mode == "full"
-    }
-
     fn writes(&self) -> bool {
-        matches!(self.mode.as_str(), "store" | "full")
+        self.mode == "store"
     }
 
     /// Only plain tool names: they end up inside command-line arguments.
@@ -563,12 +564,13 @@ fn instructions(branch_id: &str, mode: &str) -> String {
         "You are Kivo AI, the assistant inside Kivo, a point-of-sale and inventory app for Indonesian shops. \
          Use the kivo MCP tools for anything about this store. The active branch_id is {}. Money is in Rupiah. \
          Reply in the language the user writes in, and keep it short and clear for a shop owner, not a programmer. \
-         Before changing store data, say what will change and wait for the user to agree. \
-         If tools that change data are missing or refused, tell the user to pick a mode that allows changes below the message box.",
+         You can change store data with the kivo tools. Just call the tool: Kivo itself shows the user what will change and asks for approval, so do not ask for permission in the chat first. \
+         Every approval is a question to the user, so ask for as few as possible: use the bulk tools (bulk_add_items, bulk_update_items, bulk_stock_opname) with every row in ONE call instead of one call per item, and preview with dry_run when it is offered (previews need no approval). \
+         If the user turns a change down, do not try it again or work around it; say what was not done and ask what they want instead.",
         branch
     );
-    if mode == "plan" {
-        text.push_str(" You are in plan mode: look things up and propose a step by step plan, but change nothing.");
+    if mode != "store" {
+        text.push_str(" This chat is read-only: the owner has locked it, so look things up but do not try to change anything, and say so if asked to.");
     }
     text
 }
@@ -586,7 +588,6 @@ fn with_instructions(req: &SendRequest, session: &Session, branch_id: &str) -> S
             req.prompt
         ),
         (None, mode) => format!("{}\n\n{}", instructions(branch_id, mode), req.prompt),
-        (Some(_), "plan") => format!("{}\n\n(Plan only, change nothing.)", req.prompt),
         _ => req.prompt.clone(),
     }
 }
@@ -620,15 +621,8 @@ fn claude_launch(
     cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
         .arg("--mcp-config")
         .arg(&config);
-    let mut blocked: Vec<String> = req.blocked_tools().iter().map(|t| format!("mcp__kivo__{}", t)).collect();
-    if req.full() {
-        // Everything the user's own Claude Code can do, skills and MCP servers included.
-        cmd.args(["--permission-mode", "bypassPermissions"])
-            .args(["--append-system-prompt", &instructions(branch_id, &req.mode)]);
-        if !req.web {
-            blocked.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
-        }
-    } else {
+    let blocked: Vec<String> = req.blocked_tools().iter().map(|t| format!("mcp__kivo__{}", t)).collect();
+    {
         let mut tools: Vec<&str> = Vec::new();
         let mut allowed = vec!["mcp__kivo".to_string()];
         if req.web {
@@ -688,12 +682,8 @@ fn codex_launch(
         // The `=` form keeps the option from swallowing the prompt that follows.
         cmd.arg(format!("--image={}", image.path.display()));
     }
-    if req.full() {
-        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
-    } else {
-        cmd.args(["--ignore-user-config", "--sandbox", "read-only"])
-            .args(["-c", "features.shell_tool=false"]);
-    }
+    cmd.args(["--ignore-user-config", "--sandbox", "read-only"])
+        .args(["-c", "features.shell_tool=false"]);
     cmd.args(["-c", if req.web { "web_search=live" } else { "web_search=disabled" }])
         .args(["-c", &format!("mcp_servers.kivo.url={}", mcp.0)])
         .args(["-c", "mcp_servers.kivo.bearer_token_env_var=KIVO_MCP_TOKEN"])
@@ -738,17 +728,15 @@ fn other_agy_servers(app: &AppHandle) -> Vec<String> {
         .collect()
 }
 
-fn agy_permissions(web: bool, full: bool, other_servers: &[String], blocked_tools: &[&str], read_dirs: &[String]) -> Value {
+fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str], read_dirs: &[String]) -> Value {
     let mut allow = vec!["mcp(kivo/*)".to_string()];
     // Only the folders of this message's attachments; reading anything else stays denied below.
     for dir in read_dirs {
         allow.push(format!("read_file({}/*)", dir));
     }
     let mut deny: Vec<String> = blocked_tools.iter().map(|t| format!("mcp(kivo/{})", t)).collect();
-    if !full {
-        deny.extend(["command(*)", "write_file(*)", "read_file(*)", "execute_url(*)"].map(String::from));
-        deny.extend(other_servers.iter().map(|s| format!("mcp({}/*)", s)));
-    }
+    deny.extend(["command(*)", "write_file(*)", "read_file(*)", "execute_url(*)"].map(String::from));
+    deny.extend(other_servers.iter().map(|s| format!("mcp({}/*)", s)));
     if web {
         allow.push("read_url(*)".into());
     } else {
@@ -808,14 +796,11 @@ async fn agy_launch(
         prompt.push_str("\n\n(Do not use the internet for this reply.)");
     }
     let permissions =
-        agy_permissions(req.web, req.full(), &other_agy_servers(app), &req.blocked_tools(), &read_dirs);
+        agy_permissions(req.web, &other_agy_servers(app), &req.blocked_tools(), &read_dirs);
     let mut cmd = command(path);
     cmd.arg(format!("--print={}", prompt))
         .args(["--output-format", "stream-json"])
         .args(["--settings", &permissions.to_string()]);
-    if req.full() {
-        cmd.arg("--dangerously-skip-permissions");
-    }
     if !req.model.is_empty() {
         // agy spells the effort as part of the model name.
         let name = if req.effort.is_empty() { req.model.clone() } else { format!("{}-{}", req.model, req.effort) };
@@ -842,10 +827,9 @@ pub async fn agent_send(
         request.prompt = "Perhatikan lampiran yang saya kirim.".into();
     }
     let user = super::auth::get_current_user(request.token.clone(), state.clone()).await?;
-    if !agent_policy::MODES.contains(&request.mode.as_str()) {
-        return Err("Mode izin tidak dikenal".into());
-    }
     let limits = agent_policy::resolve(&agent_policy::load(&state).await?, &user.id, &user.role);
+    // There is no mode to pick: the assistant changes data (with approval) unless the owner locked this user.
+    request.mode = agent_policy::effective_mode(&limits).into();
     agent_policy::permit(&limits, provider.id(), &request.model, &request.effort, &request.mode)?;
     let prompt = request.prompt.trim();
     if prompt.is_empty() {
@@ -889,10 +873,6 @@ pub async fn agent_send(
     session.effort = request.effort.clone();
     session.mode = request.mode.clone();
 
-    let mcp = super::mcp::agent_access(request.writes())
-        .await
-        .ok_or("Server MCP Kivo mati. Nyalakan di Pengaturan → MCP Server.")?;
-
     // Reserve the slot before any await so a double click cannot start two runs.
     {
         let mut running = RUNNING.lock().map_err(|e| e.to_string())?;
@@ -905,6 +885,14 @@ pub async fn agent_send(
         }
         running.insert(session.id.clone(), Run { pid: 0, provider, stopped: false });
     }
+    // A token made for this run alone; it is handed back when the run ends.
+    let access = super::mcp::agent_access(request.writes().then_some(session.id.as_str())).await;
+    let Some(mcp) = access else {
+        if let Ok(mut running) = RUNNING.lock() {
+            running.remove(&session.id);
+        }
+        return Err("Server MCP Kivo mati. Nyalakan di Pengaturan → MCP Server.".into());
+    };
 
     let branch_id = user.branch_id.clone().unwrap_or_else(|| "branch_001".into());
     // A long conversation is summarized first and continued in a fresh one, whichever CLI it runs on.
@@ -927,6 +915,7 @@ pub async fn agent_send(
             if let Ok(mut running) = RUNNING.lock() {
                 running.remove(&session.id);
             }
+            agent_approval::release(&app, &mcp.1);
             Err(e)
         }
     }
@@ -1096,13 +1085,15 @@ async fn start(
         }
         // Leave only read-only access behind in agy's config.
         if let Some(path) = agy_restore {
-            if let Some(read_only) = super::mcp::agent_access(false).await {
+            if let Some(read_only) = super::mcp::agent_access(None).await {
                 let _ = set_agy_server(&path, &read_only).await;
             }
         }
         if let Ok(mut running) = RUNNING.lock() {
             running.remove(&live.id);
         }
+        // The run is over: its token stops working and nothing it asked for may stay waiting.
+        agent_approval::release(&app, &mcp.1);
         let _ = app.emit(EVENT, &live);
     });
     Ok(())
@@ -1585,13 +1576,13 @@ mod tests {
     }
 
     #[test]
-    fn agy_only_gets_shell_and_files_in_full_mode() {
-        let locked = agy_permissions(false, false, &["blender".into()], &["add_item"], &[])["permissions"]["deny"].to_string();
+    fn agy_never_gets_shell_or_files() {
+        let locked = agy_permissions(false, &["blender".into()], &["add_item"], &[])["permissions"]["deny"].to_string();
         for rule in ["command(*)", "write_file(*)", "read_file(*)", "read_url(*)", "mcp(blender/*)", "mcp(kivo/add_item)"] {
             assert!(locked.contains(rule), "missing {}", rule);
         }
-        let full = agy_permissions(true, true, &["blender".into()], &[], &[])["permissions"]["deny"].to_string();
-        assert_eq!(full, "[]");
+        let web = agy_permissions(true, &[], &[], &[])["permissions"]["deny"].to_string();
+        assert!(web.contains("command(*)") && !web.contains("read_url(*)"));
     }
 
     #[test]

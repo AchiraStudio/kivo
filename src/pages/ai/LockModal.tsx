@@ -72,7 +72,7 @@ function RuleEditor({ rule, providers, onChange }: { rule: Rule; providers: Prov
         onChange={(v) => onChange({ ...rule, efforts: v })}
       />
       <Lockable
-        title="mode izin"
+        title="izin"
         options={MODES.map((m) => ({ value: m.id, label: m.label }))}
         value={rule.modes}
         onChange={(v) => onChange({ ...rule, modes: v as Mode[] | null })}
@@ -93,7 +93,7 @@ export default function LockModal({ access, providers, token, onClose, onSaved }
   const [userId, setUserId] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const defaults: Choice = policy.defaults ?? { provider: 'claude', model: '', effort: '', mode: 'read' };
+  const defaults: Choice = policy.defaults ?? { provider: 'claude', model: '', effort: '', mode: 'store' };
   const defaultModels = providers.find((p) => p.id === defaults.provider)?.models ?? [];
   const defaultModel = defaultModels.find((m) => m.id === defaults.model);
   const setDefaults = (patch: Partial<Choice>) => setDraft({ ...policy, defaults: { ...defaults, ...patch } });
@@ -152,12 +152,6 @@ export default function LockModal({ access, providers, token, onClose, onSaved }
               options={effortsFor(defaults.provider, defaultModel).map((e) => ({ value: e, label: `Effort: ${EFFORT_LABEL[e] ?? e}` }))}
               placeholder="Effort: Bawaan"
             />
-            <Select
-              ariaLabel="Mode bawaan"
-              value={defaults.mode}
-              onChange={(v) => setDefaults({ mode: v as Mode })}
-              options={MODES.filter((m) => m.id !== 'full').map((m) => ({ value: m.id, label: m.label }))}
-            />
           </div>
         </section>
 
@@ -170,7 +164,7 @@ export default function LockModal({ access, providers, token, onClose, onSaved }
         <section className="space-y-2">
           <h3 className="text-sm font-bold text-heading">Kunci per pengguna</h3>
           <p className="text-xs text-dim">
-            Tanpa aturan khusus, staf hanya bisa melihat dan merencanakan, admin juga boleh ubah data.
+            Tanpa aturan khusus, semua pengguna boleh meminta AI mengubah data; setiap perubahan tetap menunggu persetujuan. Kunci ke "Hanya lihat" untuk melarangnya.
           </p>
           <Select
             ariaLabel="Pengguna"

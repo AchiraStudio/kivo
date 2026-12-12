@@ -30,7 +30,7 @@ export default function ToolsModal({ initialTab, commands, mode, disabledTools, 
   const [tab, setTab] = useState(initialTab);
   const [tools, setTools] = useState<{ name: string; description: string }[]>([]);
   const [filter, setFilter] = useState('');
-  const canWrite = mode === 'store' || mode === 'full';
+  const canWrite = mode === 'store';
 
   useEffect(() => {
     listMcpTools().then(setTools).catch(console.error);

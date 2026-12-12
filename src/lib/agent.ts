@@ -3,7 +3,8 @@
 import { invoke } from '@tauri-apps/api/core';
 
 export type ProviderId = 'claude' | 'codex' | 'agy';
-export type Mode = 'read' | 'plan' | 'store' | 'full';
+/** `store` changes data, but every change waits for the user's approval. */
+export type Mode = 'read' | 'store';
 
 export interface ModelInfo { id: string; label: string; efforts: string[] }
 export interface ProviderInfo { id: ProviderId; installed: boolean; signed_in: boolean; account: string | null; models: ModelInfo[] }
@@ -88,10 +89,8 @@ export const PROVIDERS: Record<ProviderId, { name: string; account: string; inst
 };
 
 export const MODES: { id: Mode; label: string; hint: string }[] = [
-  { id: 'read', label: 'Lihat saja', hint: 'Membaca data toko, tidak mengubah apa pun.' },
-  { id: 'plan', label: 'Rencana', hint: 'Menyusun rencana dulu, tidak mengubah apa pun.' },
-  { id: 'store', label: 'Boleh ubah data', hint: 'Bisa menambah dan mengubah data toko.' },
-  { id: 'full', label: 'Akses penuh', hint: 'Bisa menjalankan perintah dan mengubah file di PC ini.' },
+  { id: 'read', label: 'Hanya lihat', hint: 'AI hanya membaca data toko.' },
+  { id: 'store', label: 'Ubah data (dengan persetujuan)', hint: 'AI bisa mengubah data toko, setiap perubahan menunggu persetujuan Anda.' },
 ];
 
 export const EFFORT_LABEL: Record<string, string> = {
@@ -154,3 +153,21 @@ export const renameSession = (id: string, title: string) => invoke<void>('agent_
 export const deleteSession = (id: string) => invoke<void>('agent_delete_session', { id });
 export const sendMessage = (request: SendRequest) => invoke<Session>('agent_send', { request });
 export const stopMessage = (id: string) => invoke<void>('agent_stop', { id });
+
+/** A change the assistant wants to make and is waiting for an answer on. */
+export interface Approval {
+  id: string;
+  sessionId: string;
+  tool: string;
+  title: string;
+  /** Rows this one call touches. */
+  count: number;
+  lines: string[];
+  more: number;
+  /** Deleting or cancelling: never remembered, always asked. */
+  destructive: boolean;
+}
+export type ApprovalScope = 'once' | 'tool' | 'all';
+export const getApprovals = () => invoke<Approval[]>('agent_approvals');
+export const answerApprovals = (ids: string[], approve: boolean, scope: ApprovalScope = 'once') =>
+  invoke<number>('agent_approval_resolve', { ids, approve, scope });

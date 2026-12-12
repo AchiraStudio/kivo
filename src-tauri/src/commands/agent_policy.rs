@@ -11,7 +11,9 @@ use tauri::State;
 
 const SETTING_KEY: &str = "ai_policy";
 
-pub const MODES: [&str; 4] = ["read", "plan", "store", "full"];
+/// `read` can only look; `store` can change store data, and every change waits for the user's
+/// approval (see `agent_approval`). There is no mode with a shell or files on this PC.
+pub const MODES: [&str; 2] = ["read", "store"];
 
 /// `None` in any field means "no restriction".
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -42,14 +44,18 @@ pub struct Policy {
     pub users: HashMap<String, Rule>,
 }
 
-/// Modes a role gets unless the owner gave that user a rule of their own.
-fn role_modes(role: &str) -> Vec<String> {
-    let count = match role.to_lowercase().as_str() {
-        "owner" | "sysadmin" => 4,
-        "admin" => 3,
-        _ => 2,
-    };
-    MODES[..count].iter().map(|m| m.to_string()).collect()
+/// Everyone may change data (with approval) unless the owner locked them to reading.
+fn default_modes() -> Vec<String> {
+    MODES.iter().map(|m| m.to_string()).collect()
+}
+
+/// The mode a chat really runs in: changing data whenever the rules allow it.
+pub fn effective_mode(limits: &Rule) -> &'static str {
+    if limits.modes.as_ref().map_or(true, |l| l.iter().any(|m| m == "store")) {
+        "store"
+    } else {
+        "read"
+    }
 }
 
 fn is_owner(role: &str) -> bool {
@@ -67,9 +73,15 @@ fn both(a: &Option<Vec<String>>, b: &Option<Vec<String>>) -> Option<Vec<String>>
 /// The limits that apply to one user on this PC. `modes` is always filled in.
 pub fn resolve(policy: &Policy, user_id: &str, role: &str) -> Rule {
     let user = policy.users.get(user_id).cloned().unwrap_or_default();
-    let mut modes = user.modes.unwrap_or_else(|| role_modes(role));
+    let _ = role;
+    let mut modes = user.modes.unwrap_or_else(default_modes);
     if let Some(device) = &policy.device.modes {
         modes.retain(|m| device.contains(m));
+    }
+    // Locks saved by older versions may name modes that no longer exist ("plan", "full").
+    modes.retain(|m| MODES.contains(&m.as_str()));
+    if modes.is_empty() {
+        modes.push("read".into());
     }
     Rule {
         models: both(&user.models, &policy.device.models),
@@ -181,15 +193,28 @@ mod tests {
     }
 
     #[test]
-    fn staff_cannot_change_data_unless_the_owner_allows_it() {
+    fn everyone_changes_data_unless_the_owner_locks_them_to_reading() {
         let mut policy = Policy::default();
         let staff = resolve(&policy, "s", "staff");
-        assert!(permit(&staff, "claude", "", "low", "read").is_ok());
-        assert!(permit(&staff, "claude", "", "low", "store").is_err());
+        assert!(permit(&staff, "claude", "", "low", "store").is_ok());
+        assert_eq!(effective_mode(&staff), "store");
+        // There is no mode with shell or file access any more.
         assert!(permit(&staff, "claude", "", "low", "full").is_err());
 
-        policy.users.insert("s".into(), Rule { modes: list(&["read", "store"]), ..Default::default() });
-        assert!(permit(&resolve(&policy, "s", "staff"), "claude", "", "low", "store").is_ok());
+        policy.users.insert("s".into(), Rule { modes: list(&["read"]), ..Default::default() });
+        let locked = resolve(&policy, "s", "staff");
+        assert_eq!(effective_mode(&locked), "read");
+        assert!(permit(&locked, "claude", "", "low", "store").is_err());
+    }
+
+    #[test]
+    fn locks_saved_by_older_versions_still_make_sense() {
+        let mut policy = Policy::default();
+        // "plan" meant look-only: it must not turn into permission to change data.
+        policy.users.insert("a".into(), Rule { modes: list(&["read", "plan"]), ..Default::default() });
+        assert_eq!(effective_mode(&resolve(&policy, "a", "admin")), "read");
+        policy.users.insert("b".into(), Rule { modes: list(&["plan", "full"]), ..Default::default() });
+        assert_eq!(resolve(&policy, "b", "admin").modes, list(&["read"]));
     }
 
     #[test]
@@ -202,7 +227,7 @@ mod tests {
         assert!(permit(&owner, "claude", "haiku", "low", "read").is_ok());
         assert!(permit(&owner, "claude", "opus", "low", "read").is_err());
         assert!(permit(&owner, "claude", "haiku", "max", "read").is_err());
-        assert!(permit(&owner, "claude", "haiku", "low", "full").is_err());
+        assert!(permit(&owner, "claude", "haiku", "low", "store").is_err());
     }
 
     #[test]

@@ -42,3 +42,6 @@ tauri = { version = "2", features = ["devtools"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

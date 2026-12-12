@@ -11,9 +11,10 @@ import { listen } from '../../lib/events';
 import { getPopoutPage } from '../../lib/windowManager';
 import {
   Access, allows, DEFAULT_COMPACT_AT, deleteSession, EFFORT_LABEL, effortsFor, getAccess, getProviders, getSession, listSessions,
-  cheapestPick, getUsage, Mode, MODES, PROVIDER_IDS, PROVIDERS, ProviderId, ProviderInfo, refreshUsage, renameSession, sendMessage, Session,
+  answerApprovals, Approval, ApprovalScope, cheapestPick, getApprovals, getUsage, Mode, PROVIDER_IDS, PROVIDERS, ProviderId, ProviderInfo, refreshUsage, renameSession, sendMessage, Session,
   SessionSummary, stopMessage, Usage,
 } from '../../lib/agent';
+import ApprovalCard from './ApprovalCard';
 import ChatMessages from './ChatMessages';
 import ContextMeter from './ContextMeter';
 import Composer, { Attachment } from './Composer';
@@ -26,8 +27,8 @@ import Welcome from './Welcome';
 
 const COMMANDS_KEY = 'kivo_ai_commands';
 
-interface Pick { model: string; effort: string; mode: Mode }
-/** Remembered per user. Each assistant keeps its own model, effort and mode. */
+interface Pick { model: string; effort: string }
+/** Remembered per user. Each assistant keeps its own model and effort. */
 interface Prefs {
   provider?: ProviderId;
   picks?: Partial<Record<ProviderId, Pick>>;
@@ -86,7 +87,7 @@ export default function AIWorkspace() {
   const [sending, setSending] = useState(false);
   const [checking, setChecking] = useState(false);
   const [toDelete, setToDelete] = useState<SessionSummary | null>(null);
-  const [confirmFull, setConfirmFull] = useState(false);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
   const [toolsTab, setToolsTab] = useState<'commands' | 'tools' | null>(null);
   const [showLocks, setShowLocks] = useState(false);
   const [usage, setUsage] = useState<Partial<Record<ProviderId, Usage>>>({});
@@ -151,7 +152,7 @@ export default function AIWorkspace() {
     setSession(s);
     setProvider(s.provider);
     // Full access has to be chosen again, even when continuing a chat that used it.
-    setChatPick({ model: s.model, effort: s.effort, mode: s.mode && s.mode !== 'full' ? s.mode : 'read' });
+    setChatPick({ model: s.model, effort: s.effort });
     setDraftState(localStorage.getItem(draftKey(s.id)) ?? '');
     setAttachments([]);
   }, [lastKey, draftKey]);
@@ -175,6 +176,29 @@ export default function AIWorkspace() {
     if (wasRunning.current && !runningNow) loadUsage(PROVIDER_IDS.filter((id) => connectedIds.includes(id)));
     wasRunning.current = runningNow;
   }, [runningNow, connectedIds, loadUsage]);
+
+  // Changes the assistant is waiting on: the backend sends the whole list whenever it changes.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    getApprovals().then((list) => !gone && setApprovals(list)).catch(() => {});
+    listen<Approval[]>('kivo:approval', ({ payload }) => setApprovals(payload)).then((fn) =>
+      gone ? fn() : (unlisten = fn),
+    );
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const answer = async (ids: string[], approve: boolean, scope: ApprovalScope) => {
+    setApprovals((list) => list.filter((a) => !ids.includes(a.id)));
+    try {
+      await answerApprovals(ids, approve, scope);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -217,11 +241,7 @@ export default function AIWorkspace() {
   }, []);
 
   useEffect(() => {
-    // Full access is never written down: it has to be chosen again every time the window opens.
-    const safe = Object.fromEntries(
-      Object.entries(picks).map(([id, p]) => [id, p.mode === 'full' ? { ...p, mode: 'read' } : p]),
-    );
-    const prefs: Prefs = { provider: chosenProvider, picks: safe, web, disabledTools, compactAt, v: 2 };
+    const prefs: Prefs = { provider: chosenProvider, picks, web, disabledTools, compactAt, v: 2 };
     localStorage.setItem(prefsKey, JSON.stringify(prefs));
   }, [prefsKey, chosenProvider, picks, web, disabledTools, compactAt]);
 
@@ -230,10 +250,10 @@ export default function AIWorkspace() {
   const provider: ProviderId = chosenProvider ?? defaults?.provider ?? 'claude';
   const fallback: Pick =
     defaults?.provider === provider
-      ? { model: defaults.model, effort: defaults.effort, mode: defaults.mode }
-      : { ...cheapestPick(provider, providers?.find((p) => p.id === provider)?.models), mode: 'read' };
+      ? { model: defaults.model, effort: defaults.effort }
+      : cheapestPick(provider, providers?.find((p) => p.id === provider)?.models);
   const picked = chatPick ?? picks[provider] ?? fallback;
-  const { model, effort, mode } = picked;
+  const { model, effort } = picked;
   const choose = (patch: Partial<Pick>) => {
     const next = { ...picked, ...patch };
     setPicks((all) => ({ ...all, [provider]: next }));
@@ -251,10 +271,10 @@ export default function AIWorkspace() {
   const activeEffort = [effort, access?.defaults?.effort ?? '', 'medium', ...efforts].find(
     (e) => efforts.includes(e) && effortAllowed(e),
   );
-  const modeAllowed = (m: Mode) => allows(limits?.modes, m);
-  const activeMode = modeAllowed(mode) ? mode : MODES.find((m) => modeAllowed(m.id))?.id;
+  // No picker: the assistant can change data (with approval) unless the owner locked this user to reading.
+  const activeMode: Mode = allows(limits?.modes, 'store') ? 'store' : 'read';
   const ready = !!info?.installed && info.signed_in;
-  const locked = ready && !!access && (!activeModel || activeEffort === undefined || !activeMode);
+  const locked = ready && !!access && (!activeModel || activeEffort === undefined);
   const running = !!session?.running;
   const images = attachments.flatMap((a) => (a.image ? [{ name: a.name, ...a.image }] : []));
   const files = attachments.flatMap((a) => (a.file ? [{ name: a.name, data: a.file.data }] : []));
@@ -278,7 +298,7 @@ export default function AIWorkspace() {
   };
 
   const send = async () => {
-    if (!canSend || !token || !activeModel || activeEffort === undefined || !activeMode) return;
+    if (!canSend || !token || !activeModel || activeEffort === undefined) return;
     setSending(true);
     try {
       const result = await sendMessage({
@@ -316,7 +336,7 @@ export default function AIWorkspace() {
 
   /** Summarize this chat now instead of waiting for the limit. */
   const compactNow = async () => {
-    if (!session || !token || !activeModel || activeEffort === undefined || !activeMode || running || sending) return;
+    if (!session || !token || !activeModel || activeEffort === undefined || running || sending) return;
     setSending(true);
     try {
       const result = await sendMessage({
@@ -371,9 +391,8 @@ export default function AIWorkspace() {
 
   const query = search.toLowerCase();
   const shown = sessions.filter((s) => `${s.title} ${s.preview}`.toLowerCase().includes(query));
-  const modeInfo = MODES.find((m) => m.id === activeMode);
   const footnote = ready
-    ? `AI bisa keliru, periksa angka penting. ${PROVIDERS[provider].name} · ${activeModel?.id ? activeModel.label : 'model bawaan'} · ${modeInfo?.label ?? ''}`
+    ? `AI bisa keliru, periksa angka penting. ${PROVIDERS[provider].name} · ${activeModel?.id ? activeModel.label : 'model bawaan'} · ${activeMode === 'store' ? 'bisa ubah data, dengan persetujuan' : 'hanya lihat'}`
     : 'Chat tersimpan otomatis. Menutup jendela tidak menghentikan jawaban.';
 
   const pickers = (
@@ -401,16 +420,6 @@ export default function AIWorkspace() {
         disabled={!ready || (efforts.length === 1 && efforts[0] === '')}
         onChange={(v) => choose({ effort: v })}
         options={efforts.map((e) => ({ value: e, label: `Effort: ${EFFORT_LABEL[e] ?? e}`, disabled: !effortAllowed(e) }))}
-      />
-      <Select
-        size="sm"
-        ariaLabel="Mode izin"
-        className="w-44"
-        value={activeMode}
-        placeholder="Mode izin"
-        disabled={!ready}
-        onChange={(v) => (v === 'full' ? setConfirmFull(true) : choose({ mode: v as Mode }))}
-        options={MODES.map((m) => ({ value: m.id, label: m.label, disabled: !modeAllowed(m.id) }))}
       />
     </>
   );
@@ -509,8 +518,9 @@ export default function AIWorkspace() {
               {locked && (
                 <p className="mb-1.5 text-xs text-warning">Pemilik mengunci semua pilihan untuk asisten ini. Pilih asisten lain.</p>
               )}
-              {ready && !locked && (activeMode === 'store' || activeMode === 'full') && (
-                <p className="mb-1.5 text-xs text-warning">{modeInfo?.hint}</p>
+              <ApprovalCard items={approvals.filter((a) => a.sessionId === session?.id)} onAnswer={answer} />
+              {approvals.some((a) => a.sessionId !== session?.id) && (
+                <p className="mb-1.5 text-xs text-warning">Chat lain sedang menunggu persetujuan Anda. Buka riwayat untuk melihatnya.</p>
               )}
               <Composer
                 inputRef={inputRef}
@@ -556,19 +566,6 @@ export default function AIWorkspace() {
         )}
       </div>
 
-      {confirmFull && (
-        <ConfirmModal
-          title="Aktifkan akses penuh?"
-          message="AI akan bisa menjalankan perintah, membaca dan mengubah file di PC ini, serta mengubah data toko tanpa bertanya. Pakai hanya jika Anda paham risikonya."
-          confirmLabel="Aktifkan"
-          variant="warning"
-          onConfirm={() => {
-            choose({ mode: 'full' });
-            setConfirmFull(false);
-          }}
-          onCancel={() => setConfirmFull(false)}
-        />
-      )}
       {toDelete && (
         <ConfirmModal
           title="Hapus chat?"
@@ -592,7 +589,7 @@ export default function AIWorkspace() {
         <ToolsModal
           initialTab={toolsTab}
           commands={commands}
-          mode={activeMode ?? 'read'}
+          mode={activeMode}
           disabledTools={disabledTools}
           onDisabledToolsChange={setDisabledTools}
           onPick={insert}
