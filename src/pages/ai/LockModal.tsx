@@ -7,7 +7,7 @@ import Select from '../../components/ui/Select';
 import { toast } from '../../components/ui/Toast';
 import {
   Access, Choice, EFFORT_LABEL, Mode, MODES, Policy, PROVIDER_IDS, PROVIDERS, ProviderId, ProviderInfo, Rule,
-  effortsFor, setPolicy,
+  CHEAP_EFFORTS, cheapestModels, effortsFor, setPolicy,
 } from '../../lib/agent';
 
 const EMPTY_RULE: Rule = { models: null, efforts: null, modes: null };
@@ -62,8 +62,21 @@ function RuleEditor({ rule, providers, onChange }: { rule: Rule; providers: Prov
   const models = providers
     .filter((p) => p.installed)
     .flatMap((p) => p.models.map((m) => ({ value: `${p.id}:${m.id}`, label: `${PROVIDERS[p.id].name}: ${m.label}` })));
+  const cheap = cheapestModels(providers);
+  const isCheapOnly =
+    !!rule.models && rule.models.length === cheap.length && cheap.every((m) => rule.models!.includes(m)) &&
+    !!rule.efforts && rule.efforts.length === CHEAP_EFFORTS.length && CHEAP_EFFORTS.every((e) => rule.efforts!.includes(e));
   return (
     <div className="space-y-2">
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={cheap.length === 0 || isCheapOnly}
+        onClick={() => onChange({ ...rule, models: cheap, efforts: CHEAP_EFFORTS })}
+        title="Mengunci ke Haiku (Claude Code) dan Hydrogen (Antigravity), effort Sedang dan Tinggi. Codex tidak dipilih karena model termurahnya tidak diketahui."
+      >
+        {isCheapOnly ? 'Terkunci ke model termurah' : 'Hanya model termurah (Haiku, Hydrogen), effort sedang dan tinggi'}
+      </Button>
       <Lockable title="model" options={models} value={rule.models} onChange={(v) => onChange({ ...rule, models: v })} />
       <Lockable
         title="effort"

@@ -120,6 +120,21 @@ export function cheapestPick(provider: ProviderId, models: ModelInfo[] | undefin
   return { model: chosen?.id ?? '', effort: efforts.includes('medium') ? 'medium' : efforts[0] ?? '' };
 }
 
+/** Efforts the cheapest-only lock leaves open. */
+export const CHEAP_EFFORTS = ['medium', 'high'];
+
+/**
+ * Lock entries for the cheapest models only: every Haiku (Claude Code) and Hydrogen (Antigravity) the CLIs offer.
+ * Codex is left out because its cheapest model is not known.
+ */
+export function cheapestModels(providers: ProviderInfo[]): string[] {
+  return providers.flatMap((p) => {
+    if (!p.installed) return [];
+    const wanted = p.id === 'claude' ? (id: string) => id === 'haiku' : p.id === 'agy' ? (id: string) => id.includes('hydrogen') : () => false;
+    return p.models.filter((m) => wanted(m.id)).map((m) => `${p.id}:${m.id}`);
+  });
+}
+
 export const allows = (list: string[] | null | undefined, value: string) => !list || list.includes(value);
 
 /** Effort choices for a model. Antigravity builds the effort into the model name, so it has no "default". */
