@@ -258,7 +258,7 @@ async fn cloudflared(app: &AppHandle, run: u64) -> Result<PathBuf, String> {
     if let Some(found) = crate::commands::agent::find_binary(app, "cloudflared") {
         return Ok(found);
     }
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("bin");
+    let dir = crate::db::connection::data_dir(app).map_err(|e| e.to_string())?.join("bin");
     let target = dir.join("cloudflared.exe");
     if target.is_file() {
         return Ok(target);
@@ -326,7 +326,7 @@ pub async fn export_database(pool: &SqlitePool, app: &AppHandle, headers: &Heade
     if !same_key(header_key(headers), &setting(pool, "online_access_key").await) {
         return (StatusCode::UNAUTHORIZED, "Kunci akses salah").into_response();
     }
-    let dir = match app.path().app_data_dir() {
+    let dir = match crate::db::connection::data_dir(app) {
         Ok(d) => d,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
@@ -566,7 +566,7 @@ pub async fn online_copy_database(
         return Err("Yang diterima bukan database Kivo.".into());
     }
 
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let dir = crate::db::connection::data_dir(&app).map_err(|e| e.to_string())?;
     let part = dir.join("kivo.incoming.part");
     std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
     match prepare_incoming(pool, &part, &exported_at).await {

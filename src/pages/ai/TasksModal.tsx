@@ -83,7 +83,7 @@ function EmailBox({ token }: { token: string }) {
           <label className="col-span-2 space-y-1">{label('Server SMTP')}<input className={field} value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} placeholder="smtp.gmail.com" /></label>
           <label className="space-y-1">{label('Port')}<input className={field} type="number" value={form.port} onChange={(e) => setForm({ ...form, port: Number(e.target.value) })} /></label>
           <label className="space-y-1">{label('Pengaman')}
-            <Select ariaLabel="Pengaman" value={form.security} onChange={(v) => setForm({ ...form, security: v })} options={[{ value: 'starttls', label: 'STARTTLS' }, { value: 'tls', label: 'TLS' }]} />
+            <Select ariaLabel="Pengaman" value={form.security} onChange={(v) => setForm({ ...form, security: v })} options={[{ value: 'starttls', label: 'STARTTLS' }, { value: 'tls', label: 'TLS' }, { value: 'none', label: 'Tanpa (hanya localhost)' }]} />
           </label>
           <label className="col-span-2 space-y-1">{label('Nama pengguna')}<input className={field} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} autoComplete="off" /></label>
           <label className="col-span-2 space-y-1">{label('Sandi')}

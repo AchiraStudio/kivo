@@ -108,11 +108,16 @@ pub fn is_due(task: &Task, now: NaiveDateTime) -> bool {
 /// What the assistant is told: the date, how to write for e-mail, and the task itself.
 fn full_prompt(task: &Task, today: NaiveDate) -> String {
     format!(
-        "Tanggal hari ini: {} (waktu setempat). Ini tugas terjadwal: tidak ada orang yang menjawab pertanyaan, jadi kerjakan sampai selesai \
+        "Tanggal hari ini: {}, {} (waktu setempat). Ini tugas terjadwal: tidak ada orang yang menjawab pertanyaan, jadi kerjakan sampai selesai \
          dengan data toko lewat alat kivo (hanya membaca). Tulis hasilnya sebagai teks biasa yang rapi untuk dibaca di email, \
          tanpa tabel markdown dan tanpa menanyakan apa pun.\n\n{}",
-        today, task.prompt.trim()
+        weekday_name(today), today, task.prompt.trim()
     )
+}
+
+fn weekday_name(date: NaiveDate) -> &'static str {
+    use chrono::Datelike;
+    ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"][date.weekday().num_days_from_monday() as usize]
 }
 
 // ─── e-mail ───────────────────────────────────────────────────────────────────
@@ -125,7 +130,7 @@ pub struct Smtp {
     pub username: String,
     pub password: String,
     pub from: String,
-    /// `starttls` (usually port 587) or `tls` (usually port 465).
+    /// `starttls` (usually port 587) or `tls` (usually port 465). `none` is only honoured for a mail server on this PC.
     pub security: String,
 }
 
@@ -159,6 +164,10 @@ pub fn parse_recipients(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_local_host(host: &str) -> bool {
+    matches!(host.trim().to_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn send_mail(smtp: &Smtp, to: &[String], subject: &str, body: &str) -> Result<(), String> {
     use lettre::message::Mailbox;
@@ -175,8 +184,11 @@ fn send_mail(smtp: &Smtp, to: &[String], subject: &str, body: &str) -> Result<()
     }
     let message = builder.body(body.to_string()).map_err(|e| e.to_string())?;
     let port = if smtp.port == 0 { if smtp.security == "tls" { 465 } else { 587 } } else { smtp.port };
-    let relay = if smtp.security == "tls" { SmtpTransport::relay(&smtp.host) } else { SmtpTransport::starttls_relay(&smtp.host) }
-        .map_err(|e| e.to_string())?;
+    let relay = match smtp.security.as_str() {
+        "tls" => SmtpTransport::relay(&smtp.host).map_err(|e| e.to_string())?,
+        "none" if is_local_host(&smtp.host) => SmtpTransport::builder_dangerous(&smtp.host),
+        _ => SmtpTransport::starttls_relay(&smtp.host).map_err(|e| e.to_string())?,
+    };
     let mut transport = relay.port(port).timeout(Some(std::time::Duration::from_secs(30)));
     if !smtp.username.is_empty() {
         transport = transport.credentials(Credentials::new(smtp.username.clone(), smtp.password.clone()));
@@ -384,7 +396,10 @@ pub async fn task_email_save(token: String, settings: Smtp, state: State<'_, App
     next.host = next.host.trim().to_string();
     next.username = next.username.trim().to_string();
     next.from = next.from.trim().to_string();
-    if next.security != "tls" {
+    if next.security == "none" && !is_local_host(&next.host) {
+        return Err("Tanpa enkripsi hanya boleh untuk server email di PC ini (localhost)".into());
+    }
+    if next.security != "tls" && next.security != "none" {
         next.security = "starttls".into();
     }
     let text = serde_json::to_string(&next).map_err(|e| e.to_string())?;
@@ -409,11 +424,6 @@ pub async fn task_email_test(token: String, to: String, state: State<'_, AppStat
         .await
         .map_err(|e| e.to_string())?
 }
-
-/// Suggested task text for a daily sales report.
-pub const SALES_REPORT_PROMPT: &str = "Buat laporan penjualan harian toko untuk hari ini. Pakai alat kivo: get_sales_summary untuk total penjualan dan jumlah transaksi, \
-get_sales_by_payment_method untuk rincian pembayaran, get_top_selling_items untuk 5 barang terlaris, dan get_low_stock_alerts untuk barang yang hampir habis. \
-Tulis ringkas dalam Bahasa Indonesia: total penjualan, jumlah transaksi, metode pembayaran, barang terlaris, lalu barang yang perlu dibeli lagi.";
 
 #[cfg(test)]
 mod tests {
@@ -462,6 +472,6 @@ mod tests {
     #[test]
     fn the_scheduled_prompt_carries_the_date_and_the_task() {
         let text = full_prompt(&task(), NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
-        assert!(text.contains("2026-12-14") && text.ends_with('x'));
+        assert!(text.contains("Senin, 2026-12-14") && text.ends_with('x'));
     }
 }

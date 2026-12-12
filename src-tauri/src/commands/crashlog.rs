@@ -8,7 +8,7 @@
 //! This only sees Rust panics. A native crash, an out-of-memory kill or an ANR never reaches it.
 
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 /// The file is trimmed to this size so a crash loop cannot fill the phone's storage.
 const MAX_LOG_BYTES: usize = 48 * 1024;
@@ -16,7 +16,7 @@ const MAX_LOG_BYTES: usize = 48 * 1024;
 const MAX_SHOWN_BYTES: usize = 6 * 1024;
 
 pub fn log_path(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_data_dir().ok().map(|dir| dir.join("crash.log"))
+    crate::db::connection::data_dir(app).ok().map(|dir| dir.join("crash.log"))
 }
 
 /// The last `max_bytes` of `text`, never cutting a multi-byte character in half.

@@ -6,8 +6,18 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::Manager;
 
+/// Where Kivo keeps its data. A debug build can be pointed at another folder with `KIVO_DATA_DIR`, so a test
+/// run never touches the real database. Release builds ignore it.
+pub fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, tauri::Error> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("KIVO_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    app.path().app_data_dir()
+}
+
 pub async fn establish_connection(app_handle: &tauri::AppHandle) -> Result<SqlitePool, String> {
-    let app_dir: PathBuf = match app_handle.path().app_data_dir() {
+    let app_dir: PathBuf = match data_dir(app_handle) {
         Ok(dir) => dir,
         Err(_) => {
             if let Some(appdata) = std::env::var_os("APPDATA") {

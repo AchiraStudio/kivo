@@ -171,7 +171,7 @@ fn preview(messages: &[Message]) -> String {
 }
 
 pub(crate) fn ai_dir(app: &AppHandle, sub: &str) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("ai").join(sub);
+    let dir = crate::db::connection::data_dir(app).map_err(|e| e.to_string())?.join("ai").join(sub);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -1022,12 +1022,22 @@ pub(crate) async fn run_headless(
 /// The text of the last assistant message, or its error.
 fn answer_of(session: &Session) -> Result<String, String> {
     let last = session.messages.iter().rev().find(|m| m.role == "assistant").ok_or("Asisten tidak menjawab")?;
-    let text: String = last
-        .parts
-        .iter()
-        .filter_map(|p| if let Part::Text { text } = p { Some(text.as_str()) } else { None })
-        .collect::<Vec<_>>()
-        .join("");
+    // The answer is what the assistant wrote after its last tool call; what it said while working is not part of it.
+    let after_tools = match last.parts.iter().rposition(|p| matches!(p, Part::Tool { .. })) {
+        Some(i) => &last.parts[i + 1..],
+        None => &last.parts[..],
+    };
+    let join = |parts: &[Part]| -> String {
+        parts
+            .iter()
+            .filter_map(|p| if let Part::Text { text } = p { Some(text.as_str()) } else { None })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    let mut text = join(after_tools);
+    if text.trim().is_empty() {
+        text = join(&last.parts);
+    }
     if !text.trim().is_empty() {
         return Ok(text.trim().to_string());
     }
@@ -1551,6 +1561,22 @@ fn finish(session: &mut Session, ok: bool, stopped: bool, stderr: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scheduled_answer_is_what_came_after_the_last_tool_call() {
+        let mut s = session();
+        s.messages[0].parts = vec![
+            Part::Text { text: "Saya cek dulu datanya.".into() },
+            Part::Tool { id: "1".into(), name: "get_sales_summary".into(), detail: String::new(), status: "done".into() },
+            Part::Text { text: "Laporan: Rp 0".into() },
+            Part::Text { text: "Selesai.".into() },
+        ];
+        assert_eq!(answer_of(&s).unwrap(), "Laporan: Rp 0\n\nSelesai.");
+        s.messages[0].parts = vec![Part::Text { text: "Hanya teks".into() }];
+        assert_eq!(answer_of(&s).unwrap(), "Hanya teks");
+        s.messages[0].parts = vec![Part::Text { text: "Awal".into() }, Part::Tool { id: "1".into(), name: "x".into(), detail: String::new(), status: "done".into() }];
+        assert_eq!(answer_of(&s).unwrap(), "Awal", "no text after the tools: fall back to what it said");
+    }
 
     fn session() -> Session {
         Session {

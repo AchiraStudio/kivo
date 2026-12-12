@@ -261,7 +261,8 @@ fn parse_agy_index(text: &str) -> Vec<Parsed> {
                 Message {
                     role: "assistant".into(),
                     parts: vec![Part::Notice { text: "Isi lengkap percakapan ini tersimpan di Antigravity. Kivo hanya bisa menampilkan pesan pertamanya, tetapi pesan berikutnya melanjutkan percakapan aslinya.".into() }],
-                    compact: false,
+                    // `compact` is what makes the chat show a notice part instead of an empty bubble.
+                    compact: true,
                     at: at.clone(),
                 },
             ];

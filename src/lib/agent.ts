@@ -174,7 +174,7 @@ export interface Task {
   last_message: string;
   last_result: string;
 }
-export interface EmailSettings { host: string; port: number; username: string; from: string; security: 'starttls' | 'tls'; hasPassword: boolean }
+export interface EmailSettings { host: string; port: number; username: string; from: string; security: 'starttls' | 'tls' | 'none'; hasPassword: boolean }
 export const SALES_REPORT_PROMPT =
   'Buat laporan penjualan harian toko untuk hari ini. Pakai alat kivo: get_sales_summary untuk total penjualan dan jumlah transaksi, get_sales_by_payment_method untuk rincian pembayaran, get_top_selling_items untuk 5 barang terlaris, dan get_low_stock_alerts untuk barang yang hampir habis. Tulis ringkas dalam Bahasa Indonesia: total penjualan, jumlah transaksi, metode pembayaran, barang terlaris, lalu barang yang perlu dibeli lagi.';
 export const listTasks = (token: string) => invoke<Task[]>('task_list', { token });
