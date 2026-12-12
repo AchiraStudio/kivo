@@ -31,6 +31,7 @@ import ConfirmModal from '../../components/ui/ConfirmModal';
 import { toast } from '../../components/ui/Toast';
 import { useBarcodeScanner, playScanBeep } from '../../hooks/useBarcodeScanner';
 import BarcodeCameraModal from '../../components/ui/BarcodeCameraModal';
+import { numberField } from '../../lib/numberField';
 
 export default function StockOpname() {
   const DEFAULT_BRANCH = 'branch_001';
@@ -392,6 +393,7 @@ export default function StockOpname() {
               </span>
               <input
                 type="number"
+                {...numberField({ decimal: true })}
                 placeholder="Set qty..."
                 value={bulkQtyInput}
                 onChange={(e) => setBulkQtyInput(e.target.value)}
@@ -497,6 +499,7 @@ export default function StockOpname() {
 
                           <input
                             type="number"
+                            {...numberField({ decimal: true, nextRow: true })}
                             value={actualQty[item.item_id] === undefined ? '' : actualQty[item.item_id]}
                             onChange={(e) => {
                               const val = e.target.value;

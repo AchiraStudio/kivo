@@ -14,6 +14,7 @@ import Drawer from '../../components/ui/Drawer';
 import Button from '../../components/ui/Button';
 import Select from '../../components/ui/Select';
 import { toast } from '../../components/ui/Toast';
+import { numberField } from '../../lib/numberField';
 
 interface PoDrawerProps {
   isOpen: boolean;
@@ -242,6 +243,7 @@ export default function PoDrawer({ isOpen, onClose, onSuccess, branchId }: PoDra
                   <label className="block text-xs font-medium text-dim mb-1">Qty</label>
                   <input
                     type="number"
+                    {...numberField({ decimal: true })}
                     min="1"
                     value={line.qty}
                     onChange={(e) => updateLine(line.tempId, 'qty', Number(e.target.value))}
@@ -253,6 +255,7 @@ export default function PoDrawer({ isOpen, onClose, onSuccess, branchId }: PoDra
                   <label className="block text-xs font-medium text-dim mb-1">Harga Beli (Rp)</label>
                   <input
                     type="number"
+                    {...numberField({ decimal: true })}
                     min="0"
                     value={line.price}
                     onChange={(e) => updateLine(line.tempId, 'price', Number(e.target.value))}

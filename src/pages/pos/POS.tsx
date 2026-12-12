@@ -5,6 +5,7 @@ import {
   X as XIcon, Crown, LayoutGrid, List, ArrowRight, RotateCcw,
   Activity, Pill, Package, Baby, ScanBarcode
 } from 'lucide-react';
+import QtyInput from '../../components/ui/QtyInput';
 import { usePosStore, usePosDraft, PosLine, PosHold } from './POSStore';
 import { 
   getItemsFiltered, Item, getSettings, kickCashDrawer, 
@@ -114,6 +115,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
   const subtotalEditInputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<(HTMLElement | null)[]>([]);
   const cartItemRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const qtyInputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const cartListRef = useRef<HTMLDivElement>(null);
 
   // Highlighted search result. The search box keeps focus, so the cashier can
@@ -141,7 +143,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     },
     {
       target: '.tour-pos-cart',
-      content: 'Klik harga untuk mengubahnya (Alt+H) atau atur jumlah item.',
+      content: 'Klik harga untuk mengubahnya (Alt+H). Ketik jumlah langsung di kotak angka (Alt+Q), tanpa klik +.',
     },
     {
       target: '.tour-pos-total',
@@ -381,6 +383,19 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
         } else if (!isInModal && cart.length > 0) {
           startEditPrice(cart.length - 1);
           setSelectedCartIdx(cart.length - 1);
+        }
+        return;
+      }
+
+      // Alt+Q: type the quantity of the selected cart line (last line if none is selected)
+      if (e.altKey && (e.key === 'q' || e.key === 'Q')) {
+        e.preventDefault();
+        if (!isInModal && cart.length > 0) {
+          const idx = selectedCartIdx >= 0 && selectedCartIdx < cart.length ? selectedCartIdx : cart.length - 1;
+          if (!cart[idx]?.is_bogo_free) {
+            setSelectedCartIdx(idx);
+            qtyInputRefs.current[idx]?.focus();
+          }
         }
         return;
       }
@@ -658,11 +673,13 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     setSelectedCartIdx(cart.length);
   };
 
-  const updateQty = (itemId: string, delta: number) => {
+  // One place that changes a line's quantity (+/- buttons, shortcuts and typing a number), so the
+  // quantity-tier price is always re-resolved for the new amount.
+  const setQty = (itemId: string, next: number | ((current: number) => number)) => {
     setCart(prev => prev.map(l => {
       if (l.item_id === itemId && !l.is_bogo_free) {
-        const newQty = l.qty + delta;
-        if (newQty <= 0) return l;
+        const newQty = typeof next === 'function' ? next(l.qty) : next;
+        if (!Number.isFinite(newQty) || newQty <= 0) return l;
         const matchedItem = items.find(i => i.id === itemId);
         let newPrice = l.price;
         if (matchedItem) {
@@ -676,6 +693,8 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     }));
     setCustomGrandTotal(null);
   };
+
+  const updateQty = (itemId: string, delta: number) => setQty(itemId, cur => cur + delta);
 
   const removeItem = (itemId: string) => {
     setCart(prev => prev.filter(l => !(l.item_id === itemId && !l.is_bogo_free)));
@@ -1195,6 +1214,7 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
             ['F3', 'Pelanggan'],
             ['F4', 'Tahan'],
             ['F8', 'Total'],
+            ['Alt+Q', 'Jumlah'],
             ['Alt+H', 'Harga'],
             ['Alt+S', 'Subtotal'],
             ['F7', 'Riwayat'],
@@ -1482,9 +1502,15 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
                         >
                           <Minus size={13} />
                         </button>
-                        <span className="w-10 lg:w-9 text-center text-base lg:text-sm font-bold text-heading tnum">
-                          {l.qty}
-                        </span>
+                        <QtyInput
+                          ref={el => { qtyInputRefs.current[idx] = el; }}
+                          value={l.qty}
+                          onCommit={n => setQty(l.item_id, n)}
+                          onEnter={focusSearch}
+                          onFocus={() => setSelectedCartIdx(idx)}
+                          ariaLabel={`Jumlah ${l.item_name}`}
+                          className="w-12 lg:w-11 h-10 lg:h-7 text-base lg:text-sm font-bold text-heading"
+                        />
                         <button
                           type="button"
                           onClick={e => { e.stopPropagation(); updateQty(l.item_id, 1); }}

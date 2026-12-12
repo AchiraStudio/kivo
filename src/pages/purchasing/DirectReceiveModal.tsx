@@ -32,6 +32,7 @@ import { toast } from '../../components/ui/Toast';
 import { isMobilePlatform } from '../../lib/runtime';
 import { useBarcodeScanner, playScanBeep } from '../../hooks/useBarcodeScanner';
 import BarcodeCameraModal from '../../components/ui/BarcodeCameraModal';
+import { numberField } from '../../lib/numberField';
 
 interface DirectReceiveModalProps {
   isOpen: boolean;
@@ -616,6 +617,7 @@ export default function DirectReceiveModal({
                       <td className="py-2 px-2">
                         <input
                           type="number"
+                          {...numberField({ decimal: true, nextRow: true })}
                           min="1"
                           value={line.qty_received || ''}
                           onChange={(e) =>
@@ -630,6 +632,7 @@ export default function DirectReceiveModal({
                           <span className="text-[11px] text-dim mr-1 select-none">Rp</span>
                           <input
                             type="number"
+                            {...numberField({ decimal: true, nextRow: true })}
                             min="0"
                             value={line.price_per_unit || ''}
                             onChange={(e) =>

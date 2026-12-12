@@ -4,6 +4,7 @@ import { Loader2, AlertCircle, RotateCcw } from 'lucide-react';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import { toast } from '../../components/ui/Toast';
+import { numberField } from '../../lib/numberField';
 
 interface Props {
   saleId: string;
@@ -173,6 +174,7 @@ export default function SaleReturnModal({ saleId, onClose }: Props) {
                 <label className="text-xs text-dim font-medium">Qty</label>
                 <input
                   type="number"
+                  {...numberField()}
                   min={0}
                   max={line.qty}
                   aria-label={`Qty retur ${line.item_name}`}

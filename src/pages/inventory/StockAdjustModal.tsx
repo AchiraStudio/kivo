@@ -5,6 +5,7 @@ import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import Select from '../../components/ui/Select';
 import { toast } from '../../components/ui/Toast';
+import { numberField } from '../../lib/numberField';
 
 interface StockAdjustModalProps {
   isOpen: boolean;
@@ -98,6 +99,8 @@ export default function StockAdjustModal({ isOpen, onClose, item, branchId, onSu
           </label>
           <input
             type="number"
+            {...numberField({ decimal: true })}
+            autoFocus
             value={qty}
             onChange={(e) => setQty(e.target.value === '' ? '' : Number(e.target.value))}
             className="w-full h-9 bg-input border border-line rounded-lg px-3 font-mono text-sm text-heading tnum outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-colors"

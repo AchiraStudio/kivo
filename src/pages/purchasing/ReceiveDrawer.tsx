@@ -11,6 +11,7 @@ import {
 import Drawer from '../../components/ui/Drawer';
 import Button from '../../components/ui/Button';
 import { toast } from '../../components/ui/Toast';
+import { numberField } from '../../lib/numberField';
 
 interface ReceiveDrawerProps {
   isOpen: boolean;
@@ -248,6 +249,7 @@ export default function ReceiveDrawer({
                           <td className="py-2 px-2.5">
                             <input
                               type="number"
+                              {...numberField({ decimal: true, nextRow: true })}
                               value={line.receiving_now}
                               onChange={(e) =>
                                 updateLine(line.id, 'receiving_now', Number(e.target.value))
@@ -262,6 +264,7 @@ export default function ReceiveDrawer({
                           <td className="py-2 px-2.5">
                             <input
                               type="number"
+                              {...numberField({ decimal: true, nextRow: true })}
                               min="0"
                               value={line.actual_price}
                               onChange={(e) =>

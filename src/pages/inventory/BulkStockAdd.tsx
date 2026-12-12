@@ -7,6 +7,7 @@ import Select from '../../components/ui/Select';
 import { toast } from '../../components/ui/Toast';
 import { useBarcodeScanner, playScanBeep } from '../../hooks/useBarcodeScanner';
 import BarcodeCameraModal from '../../components/ui/BarcodeCameraModal';
+import { numberField } from '../../lib/numberField';
 
 interface BulkStockAddProps {
   isOpen: boolean;
@@ -242,6 +243,7 @@ export default function BulkStockAdd({ isOpen, onClose, branchId, onSuccess }: B
 
             <input
               type="number"
+              {...numberField({ decimal: true })}
               placeholder="Set Qty"
               value={bulkQty}
               onChange={(e) => setBulkQty(e.target.value)}
@@ -332,6 +334,7 @@ export default function BulkStockAdd({ isOpen, onClose, branchId, onSuccess }: B
                     <td className="py-2 px-3.5">
                       <input
                         type="number"
+                        {...numberField({ decimal: true, nextRow: true })}
                         min="0"
                         value={qtys[item.id] || ''}
                         onChange={(e) => setQtys({ ...qtys, [item.id]: Number(e.target.value) })}
@@ -359,6 +362,7 @@ export default function BulkStockAdd({ isOpen, onClose, branchId, onSuccess }: B
                     <td className="py-2 px-3.5">
                       <input
                         type="number"
+                        {...numberField({ decimal: true, nextRow: true })}
                         min="0"
                         value={hpps[item.id] !== undefined ? hpps[item.id] : item.avg_hpp || ''}
                         onChange={(e) => setHpps({ ...hpps, [item.id]: Number(e.target.value) })}

@@ -4,6 +4,7 @@ import { StockOverviewRow, setInitialStock } from '../../lib/api';
 import Modal from '../../components/ui/Modal';
 import Button from '../../components/ui/Button';
 import { toast } from '../../components/ui/Toast';
+import { numberField } from '../../lib/numberField';
 
 interface SetInitialStockModalProps {
   isOpen: boolean;
@@ -71,6 +72,8 @@ export default function SetInitialStockModal({ isOpen, onClose, item, branchId, 
           </label>
           <input
             type="number"
+            {...numberField({ decimal: true })}
+            autoFocus
             value={qty}
             onChange={(e) => setQty(e.target.value === '' ? '' : Number(e.target.value))}
             className="w-full h-9 bg-input border border-line rounded-lg px-3 font-mono text-sm text-heading tnum outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-colors"
@@ -84,6 +87,7 @@ export default function SetInitialStockModal({ isOpen, onClose, item, branchId, 
           </label>
           <input
             type="number"
+            {...numberField({ decimal: true })}
             value={hppValue}
             onChange={(e) => setHppValue(e.target.value === '' ? '' : Number(e.target.value))}
             className="w-full h-9 bg-input border border-line rounded-lg px-3 font-mono text-sm text-heading tnum outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-colors"
