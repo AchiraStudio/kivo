@@ -1,7 +1,7 @@
 // The conversation: your messages on the right, the assistant's on the left, like a chat app.
 // While an answer is coming, a status line says what it is doing; its arrow lists the tools used.
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Check, ChevronDown, Copy, Database, Globe, ImageOff, Loader2, Paperclip, Terminal, X } from 'lucide-react';
+import { AlertCircle, Ban, Check, ChevronDown, Copy, Database, Globe, ImageOff, Loader2, Paperclip, Terminal, X } from 'lucide-react';
 import Markdown from '../../components/ai/Markdown';
 import Modal from '../../components/ui/Modal';
 import { toast } from '../../components/ui/Toast';
@@ -86,6 +86,8 @@ function ToolRow({ part }: { part: ToolPart }) {
           <Loader2 size={12} className="motion-safe:animate-spin text-primary" aria-label="Berjalan" />
         ) : part.status === 'done' ? (
           <Check size={12} className="text-success" aria-label="Selesai" />
+        ) : part.status === 'denied' ? (
+          <Ban size={12} className="text-dim" aria-label="Ditolak" />
         ) : (
           <X size={12} className="text-danger" aria-label="Gagal" />
         )}
@@ -97,14 +99,22 @@ function ToolRow({ part }: { part: ToolPart }) {
 /** One line of status. Its arrow opens the list of tools and commands the assistant used. */
 function Activity({ message, running }: { message: Message; running: boolean }) {
   const [open, setOpen] = useState(false);
-  const tools = message.parts.filter((p): p is ToolPart => p.type === 'tool');
+  // Chats saved before 1.9.6 also hold Antigravity reading its own tool descriptions: not worth showing.
+  const tools = message.parts.filter(
+    (p): p is ToolPart => p.type === 'tool' && !(p.name === 'read_file' && p.status !== 'error' && /antigravity-cli[\\/]+mcp[\\/]/.test(p.detail)),
+  );
   const seconds = useElapsed(message.at, running);
   if (!running && tools.length === 0) return null;
 
   const phase = phaseOf(message.parts);
   const current = tools.filter((t) => t.status === 'running').pop();
   const failed = tools.filter((t) => t.status === 'error').length;
-  const label = running ? PHASE_LABEL[phase] : failed ? `${failed} langkah gagal` : 'Selesai';
+  const denied = tools.filter((t) => t.status === 'denied').length;
+  const label = running
+    ? PHASE_LABEL[phase]
+    : failed
+      ? `${failed} langkah gagal`
+      : denied ? `Selesai, ${denied} ditolak` : 'Selesai';
   const count = tools.length ? `${tools.length} langkah` : '';
 
   return (

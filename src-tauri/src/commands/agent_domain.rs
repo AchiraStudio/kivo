@@ -109,6 +109,8 @@ pub enum ToolStatus {
     Running,
     Done,
     Error,
+    /// The owner refused the change.
+    Denied,
 }
 
 #[cfg(test)]

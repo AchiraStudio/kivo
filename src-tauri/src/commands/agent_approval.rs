@@ -185,9 +185,19 @@ pub async fn ask<R: Runtime>(app: &AppHandle<R>, pool: &SqlitePool, token: &str,
 
     match tokio::time::timeout(WAIT, rx).await {
         Ok(Ok(true)) => Ok(()),
-        Ok(_) => Err("Ditolak oleh pengguna. Jangan ulangi perubahan ini; tanyakan apa yang ingin diubah.".into()),
-        Err(_) => Err("Persetujuan tidak dijawab dalam 10 menit, jadi perubahan dibatalkan.".into()),
+        Ok(_) => Err(format!("{REJECTED}. Jangan ulangi perubahan ini; tanyakan apa yang ingin diubah.")),
+        Err(_) => Err(format!("{UNANSWERED} dalam 10 menit, jadi perubahan dibatalkan.")),
     }
+}
+
+const REJECTED: &str = "Ditolak oleh pengguna";
+const UNANSWERED: &str = "Persetujuan tidak dijawab";
+
+/// Whether a tool's error text says the change was refused, not that something broke.
+/// The CLIs pass the text on in different places, so the whole error is searched.
+pub fn refused(error: &serde_json::Value) -> bool {
+    let text = error.to_string();
+    text.contains(REJECTED) || text.contains(UNANSWERED)
 }
 
 /// How far an approval reaches.

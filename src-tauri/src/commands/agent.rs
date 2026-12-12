@@ -1289,11 +1289,15 @@ fn push_error(parts: &mut Vec<Part>, message: &str) {
     parts.push(Part::Error { text: message.trim().chars().take(600).collect() });
 }
 
-/// Short human hint for a tool call, e.g. the search query.
+/// Short human hint for a tool call, e.g. the search query. A file is shown by its name, not its folders.
 fn describe(input: &Value) -> String {
-    let named = ["query", "url", "Url", "search", "name"]
+    let named = ["query", "url", "Url", "search", "name", "pattern"]
         .iter()
-        .find_map(|k| input[*k].as_str());
+        .find_map(|k| input[*k].as_str())
+        .or_else(|| {
+            let path = ["file_path", "path", "Path", "AbsolutePath"].iter().find_map(|k| input[*k].as_str())?;
+            path.rsplit(['/', '\\']).find(|part| !part.is_empty())
+        });
     let text = match (named, input.as_object()) {
         (Some(s), _) => s.to_string(),
         (None, Some(map)) if !map.is_empty() => input.to_string(),
@@ -1386,7 +1390,11 @@ fn apply_claude(session: &mut Session, event: &Value) {
         Some("user") => {
             for b in blocks().filter(|b| b["type"] == "tool_result") {
                 let id = b["tool_use_id"].as_str().unwrap_or_default();
-                let status = if b["is_error"] == true { "error" } else { "done" };
+                let status = match b["is_error"] == true {
+                    true if agent_approval::refused(&b["content"]) => "denied",
+                    true => "error",
+                    false => "done",
+                };
                 upsert_tool(parts, id, "", String::new(), status);
             }
         }
@@ -1400,6 +1408,15 @@ fn apply_claude(session: &mut Session, event: &Value) {
         }
         _ => {}
     }
+}
+
+/// Antigravity reads its own copy of a Kivo tool's description before using it: not a step worth showing.
+fn reads_tool_description(step: &Value) -> bool {
+    step["tool_name"] == "read_file"
+        && step["state"] != "ERROR"
+        && step["tool_info"]["parameters"]["Path"]
+            .as_str()
+            .is_some_and(|p| p.replace('\\', "/").contains("/antigravity-cli/mcp/"))
 }
 
 fn apply_agy(session: &mut Session, event: &Value) {
@@ -1421,7 +1438,7 @@ fn apply_agy(session: &mut Session, event: &Value) {
                 if let Some(text) = step["text_delta"].as_str() {
                     push_text(parts, text);
                 }
-            } else if step["step_type"] == "tool" {
+            } else if step["step_type"] == "tool" && !reads_tool_description(step) {
                 let id = format!("step-{}", step["step_index"]);
                 let info = &step["tool_info"]["parameters"];
                 let (name, detail) = if step["tool_name"] == "call_mcp_tool" {
@@ -1436,6 +1453,7 @@ fn apply_agy(session: &mut Session, event: &Value) {
                 };
                 let status = match step["state"].as_str() {
                     Some("DONE") => "done",
+                    Some("ERROR") if agent_approval::refused(&step["tool_info"]["error"]) => "denied",
                     Some("ERROR") => "error",
                     _ => "running",
                 };
@@ -1469,6 +1487,7 @@ fn apply_codex(session: &mut Session, event: &Value) {
             let item = &event["item"];
             let id = item["id"].as_str().unwrap_or_default();
             let status = match (kind, item["status"].as_str()) {
+                (_, Some("failed")) if agent_approval::refused(item) => "denied",
                 (_, Some("failed")) => "error",
                 ("item.completed", _) => "done",
                 _ => "running",
@@ -1614,7 +1633,7 @@ mod tests {
         let s = replay(Provider::Claude, include_str!("fixtures/claude.jsonl"));
         assert_eq!(
             summary(&s),
-            ["tool:Read:{\"file_path\":\"catatan.txt\"}:done", "text:Isi file catatan.txt adalah satu baris berisi kata sandi: \"mangga\"."]
+            ["tool:Read:catatan.txt:done", "text:Isi file catatan.txt adalah satu baris berisi kata sandi: \"mangga\"."]
         );
         assert_eq!(s.cli_id.as_deref(), Some("claude-session"));
         assert_eq!(s.commands, ["compact", "context"]);
@@ -1626,7 +1645,7 @@ mod tests {
         let s = replay(Provider::Agy, include_str!("fixtures/agy.jsonl"));
         assert_eq!(
             summary(&s),
-            ["tool:read_file:{\"Path\":\"catatan.txt\"}:done", "text:Isi file catatan.txt adalah \"Kata sandinya: mangga\".\n"]
+            ["tool:read_file:catatan.txt:done", "text:Isi file catatan.txt adalah \"Kata sandinya: mangga\".\n"]
         );
         assert_eq!(s.cli_id.as_deref(), Some("agy-conversation"));
         assert!(s.usage_seen && s.context_tokens > 0);
@@ -1727,6 +1746,38 @@ mod tests {
 
     fn settings(list: &[String]) -> Value {
         serde_json::from_str(after(list, "--settings")).unwrap()
+    }
+
+    #[test]
+    fn a_refused_change_is_not_shown_as_a_failure_and_internal_reads_are_hidden() {
+        let refusal = "Error: Ditolak oleh pengguna. Jangan ulangi perubahan ini.";
+        let claude = [
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"mcp__kivo__update_item","input":{}}]}}),
+            serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":refusal}]}}),
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"mcp__kivo__add_item","input":{}}]}}),
+            serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"Barang sudah ada"}]}}),
+        ];
+        let mut session: Session = serde_json::from_str(OLD_CHAT).unwrap();
+        session.messages.push(serde_json::from_str(r#"{"role":"assistant","parts":[]}"#).unwrap());
+        claude.iter().for_each(|e| apply_claude(&mut session, e));
+        let status = |s: &Session| -> Vec<String> {
+            s.messages.last().unwrap().parts.iter().filter_map(|p| match p {
+                Part::Tool { status, .. } => Some(status.clone()),
+                _ => None,
+            }).collect()
+        };
+        assert_eq!(status(&session), ["denied", "error"]);
+
+        let step = |index: u64, name: &str, info: Value, state: &str| serde_json::json!({"event":"step_update","step_update":{
+            "step_type":"tool","step_index":index,"tool_name":name,"state":state,"tool_info":info}});
+        let schema = serde_json::json!({"parameters":{"Path":"C:\\Users\\x\\.gemini\\antigravity-cli\\mcp\\kivo\\update_item.json"}});
+        let call = serde_json::json!({"parameters":{"ServerName":"kivo","ToolName":"update_item","Arguments":{}},"error":{"message":refusal}});
+        session.messages.push(serde_json::from_str(r#"{"role":"assistant","parts":[]}"#).unwrap());
+        apply_agy(&mut session, &step(1, "read_file", schema, "DONE"));
+        apply_agy(&mut session, &step(2, "call_mcp_tool", call, "ERROR"));
+        assert_eq!(status(&session), ["denied"]);
+
+        assert_eq!(describe(&serde_json::json!({"file_path":"C:\\Users\\x\\ai\\files\\nota.pdf"})), "nota.pdf");
     }
 
     #[test]
