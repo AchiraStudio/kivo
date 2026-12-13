@@ -66,12 +66,9 @@ mod desktop {
             }
             if let Some(agy) = self.agy.take() {
                 // Another Antigravity terminal or chat answer still needs its own token there.
-                let in_use = with_terms(|t| t.values().any(|x| x.info.alive && x.info.provider == "agy"));
-                if !in_use && !super::super::agent::agy_running() {
+                if !agy_in_use() && !super::super::agent::agy_running() {
                     tauri::async_runtime::spawn(async move {
-                        if let Some(read_only) = super::super::mcp::agent_access(None).await {
-                            let _ = super::super::agent::set_agy_server(&agy, &read_only).await;
-                        }
+                        super::super::agent::restore_agy_server(&agy).await;
                     });
                 }
             }
@@ -79,6 +76,10 @@ mod desktop {
     }
 
     static TERMS: Mutex<Option<HashMap<String, Term>>> = Mutex::new(None);
+
+    pub(super) fn agy_in_use() -> bool {
+        with_terms(|t| t.values().any(|x| x.info.alive && x.info.provider == "agy"))
+    }
 
     fn with_terms<R>(f: impl FnOnce(&mut HashMap<String, Term>) -> R) -> R {
         let mut guard = TERMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -243,8 +244,8 @@ mod desktop {
                         }
                         _ => {
                             if let Some(path) = super::super::agent::find_binary(app, "agy") {
-                                grants.agy = Some(path.clone());
-                                let _ = super::super::agent::set_agy_server(&path, &mcp).await;
+                                super::super::agent::acquire_agy_server(app, &path, &mcp).await?;
+                                grants.agy = Some(path);
                             }
                         }
                     }
@@ -507,6 +508,13 @@ pub async fn term_close(app: AppHandle, token: String, id: String, state: State<
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let _ = (app, id);
     Ok(())
+}
+
+pub(crate) fn agy_in_use() -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return desktop::agy_in_use();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    false
 }
 
 #[cfg(test)]

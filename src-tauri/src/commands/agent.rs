@@ -197,6 +197,8 @@ struct Run {
 
 lazy_static! {
     static ref RUNNING: Mutex<HashMap<String, Run>> = Mutex::new(HashMap::new());
+    static ref AGY_CONFIG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
+    static ref SAVED_AGY_MCP: Mutex<Option<(String, String)>> = Mutex::new(None);
 }
 
 /// Whether an Antigravity answer is being written right now.
@@ -775,13 +777,72 @@ fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str], 
     json!({ "permissions": { "allow": allow, "deny": deny } })
 }
 
+/// Reads a user-configured external `kivo` MCP entry from agy's global config, ignoring
+/// ephemeral tokens (`kivo_ro_...`, `kivo_ag_...`) written by Kivo itself.
+fn read_agy_external_kivo_server(home: Option<&Path>) -> Option<(String, String)> {
+    let home = home?;
+    for rel in [".gemini/config/mcp_config.json", ".gemini/antigravity/mcp_config.json"] {
+        let Ok(raw) = std::fs::read_to_string(home.join(rel)) else { continue };
+        let Ok(doc) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Some(kivo) = doc.pointer("/mcpServers/kivo") else { continue };
+        let url = kivo
+            .get("serverUrl")
+            .or_else(|| kivo.get("url"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let auth = kivo
+            .pointer("/headers/Authorization")
+            .or_else(|| kivo.pointer("/headers/authorization"))
+            .and_then(|v| v.as_str())?;
+        let token = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+            .unwrap_or(auth)
+            .trim();
+        if !token.is_empty() && !token.starts_with("kivo_ro_") && !token.starts_with("kivo_ag_") {
+            return Some((url.to_string(), token.to_string()));
+        }
+    }
+    None
+}
+
 /// agy only reads MCP servers from its global config, so the Kivo entry is (re)written there.
-pub(crate) async fn set_agy_server(path: &Path, mcp: &(String, String)) -> Result<(), String> {
+async fn set_agy_server(path: &Path, mcp: &(String, String)) -> Result<(), String> {
     let header = format!("Authorization: Bearer {}", mcp.1);
     query(path, &["mcp", "add", "--header", &header, "kivo", &mcp.0])
         .await
         .map(|_| ())
         .ok_or_else(|| "Gagal menghubungkan Antigravity ke data Kivo".to_string())
+}
+
+/// Writes Kivo's run token into agy's global config under `AGY_CONFIG_LOCK`, remembering any
+/// user-configured external token so it can be restored when Kivo finishes.
+pub(crate) async fn acquire_agy_server(app: &AppHandle, path: &Path, mcp: &(String, String)) -> Result<(), String> {
+    let _guard = AGY_CONFIG_LOCK.lock().await;
+    if let Ok(mut saved) = SAVED_AGY_MCP.lock() {
+        if saved.is_none() {
+            *saved = read_agy_external_kivo_server(app.path().home_dir().ok().as_deref());
+        }
+    }
+    set_agy_server(path, mcp).await
+}
+
+/// Restores agy's global config once no Kivo agy chat or terminal is active: puts back the user's
+/// external token if one was saved, otherwise leaves read-only access behind.
+pub(crate) async fn restore_agy_server(path: &Path) {
+    let _guard = AGY_CONFIG_LOCK.lock().await;
+    if agy_running() || super::agent_terminal::agy_in_use() {
+        return;
+    }
+    let saved = SAVED_AGY_MCP.lock().ok().and_then(|mut s| s.take());
+    let target = match saved {
+        Some(ext) => Some(ext),
+        None => super::mcp::agent_access(None).await,
+    };
+    if let Some(mcp) = target {
+        let _ = set_agy_server(path, &mcp).await;
+    }
 }
 
 async fn agy_launch(
@@ -793,7 +854,7 @@ async fn agy_launch(
     branch_id: &str,
     images: &[agent_images::Saved],
 ) -> Result<Launch, String> {
-    set_agy_server(path, mcp).await?;
+    acquire_agy_server(app, path, mcp).await?;
     let home = app.path().home_dir().ok();
     let long_dir = agent_files::dir(app, &session.id)?;
     let images_dir = agent_images::images_dir(app, &session.id)?;
@@ -1274,14 +1335,11 @@ async fn start(
                 }
             }
         }
-        // Leave only read-only access behind in agy's config.
-        if let Some(path) = agy_restore {
-            if let Some(read_only) = super::mcp::agent_access(None).await {
-                let _ = set_agy_server(&path, &read_only).await;
-            }
-        }
         if let Ok(mut running) = RUNNING.lock() {
             running.remove(&live.id);
+        }
+        if let Some(path) = agy_restore {
+            restore_agy_server(&path).await;
         }
         // The run is over: its token stops working and nothing it asked for may stay waiting.
         agent_approval::release(&app, &mcp.1);
@@ -2221,5 +2279,29 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(req.blocked_tools(), ["add_item"]);
+    }
+
+    #[test]
+    fn external_agy_kivo_server_is_preserved_while_ephemeral_tokens_are_ignored() {
+        let home = std::env::temp_dir().join(format!("kivo-agy-cfg-{}", Uuid::new_v4().simple()));
+        let cfg_dir = home.join(".gemini").join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        let cfg = cfg_dir.join("mcp_config.json");
+
+        // User-configured full token is read back.
+        std::fs::write(&cfg, r#"{"mcpServers":{"kivo":{"serverUrl":"http://127.0.0.1:3710/mcp","headers":{"Authorization":"Bearer kivo_mcp_user123"}}}}"#).unwrap();
+        assert_eq!(
+            read_agy_external_kivo_server(Some(&home)),
+            Some(("http://127.0.0.1:3710/mcp".into(), "kivo_mcp_user123".into()))
+        );
+
+        // Ephemeral read-only or per-run tokens are ignored.
+        for tok in ["kivo_ro_abc", "kivo_ag_xyz"] {
+            let body = format!(r#"{{"mcpServers":{{"kivo":{{"url":"http://127.0.0.1:3710/mcp","headers":{{"Authorization":"Bearer {tok}"}}}}}}}}"#);
+            std::fs::write(&cfg, body).unwrap();
+            assert_eq!(read_agy_external_kivo_server(Some(&home)), None);
+        }
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

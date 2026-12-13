@@ -70,16 +70,50 @@ fn both(a: &Option<Vec<String>>, b: &Option<Vec<String>>) -> Option<Vec<String>>
     }
 }
 
+/// Map legacy mode names from older Kivo versions (`plan`, `full`, `edit`, `write`) onto the
+/// current two-mode model (`read`, `store`) while preserving order and deduplicating.
+fn normalize_modes(list: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in list {
+        let mapped = match m.as_str() {
+            "read" | "plan" => "read",
+            "store" | "full" | "edit" | "write" => "store",
+            _ => continue,
+        };
+        if !out.iter().any(|x| x == mapped) {
+            out.push(mapped.to_string());
+        }
+    }
+    out
+}
+
+fn normalize_policy(policy: &mut Policy) {
+    if let Some(modes) = &mut policy.device.modes {
+        *modes = normalize_modes(modes);
+    }
+    for rule in policy.users.values_mut() {
+        if let Some(modes) = &mut rule.modes {
+            *modes = normalize_modes(modes);
+        }
+    }
+    if let Some(defaults) = &mut policy.defaults {
+        defaults.mode = match defaults.mode.as_str() {
+            "plan" => "read".into(),
+            "full" | "edit" | "write" => "store".into(),
+            _ => defaults.mode.clone(),
+        };
+    }
+}
+
 /// The limits that apply to one user on this PC. `modes` is always filled in.
 pub fn resolve(policy: &Policy, user_id: &str, role: &str) -> Rule {
     let user = policy.users.get(user_id).cloned().unwrap_or_default();
     let _ = role;
-    let mut modes = user.modes.unwrap_or_else(default_modes);
+    let mut modes = user.modes.as_deref().map(normalize_modes).unwrap_or_else(default_modes);
     if let Some(device) = &policy.device.modes {
+        let device = normalize_modes(device);
         modes.retain(|m| device.contains(m));
     }
-    // Locks saved by older versions may name modes that no longer exist ("plan", "full").
-    modes.retain(|m| MODES.contains(&m.as_str()));
     if modes.is_empty() {
         modes.push("read".into());
     }
@@ -115,7 +149,10 @@ pub async fn load(state: &State<'_, AppState>) -> Result<Policy, String> {
     match raw {
         // A damaged policy must not silently unlock everything.
         Some(text) if !text.is_empty() => {
-            serde_json::from_str(&text).map_err(|e| format!("Pengaturan kunci AI rusak: {}", e))
+            let mut policy: Policy =
+                serde_json::from_str(&text).map_err(|e| format!("Pengaturan kunci AI rusak: {}", e))?;
+            normalize_policy(&mut policy);
+            Ok(policy)
         }
         _ => Ok(Policy::default()),
     }
@@ -213,8 +250,17 @@ mod tests {
         // "plan" meant look-only: it must not turn into permission to change data.
         policy.users.insert("a".into(), Rule { modes: list(&["read", "plan"]), ..Default::default() });
         assert_eq!(effective_mode(&resolve(&policy, "a", "admin")), "read");
+        assert_eq!(resolve(&policy, "a", "admin").modes, list(&["read"]));
+        // "full" allowed changing data: it maps to "store" rather than locking the device to read-only.
         policy.users.insert("b".into(), Rule { modes: list(&["plan", "full"]), ..Default::default() });
-        assert_eq!(resolve(&policy, "b", "admin").modes, list(&["read"]));
+        assert_eq!(effective_mode(&resolve(&policy, "b", "admin")), "store");
+        assert_eq!(resolve(&policy, "b", "admin").modes, list(&["read", "store"]));
+        // Device-level legacy "full" lock also maps to "store".
+        let pc_full = Policy { device: Rule { modes: list(&["full"]), ..Default::default() }, ..Default::default() };
+        assert_eq!(effective_mode(&resolve(&pc_full, "o", "owner")), "store");
+        // Unknown modes still fall back to read-only.
+        policy.users.insert("c".into(), Rule { modes: list(&["unknown"]), ..Default::default() });
+        assert_eq!(resolve(&policy, "c", "admin").modes, list(&["read"]));
     }
 
     #[test]
