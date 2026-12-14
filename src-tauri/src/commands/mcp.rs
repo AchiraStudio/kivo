@@ -85,7 +85,6 @@ const BLOCKED_ADMIN_TOOLS: &[&str] = &[
     "optimize_database",
     "open_devtools",
     "kick_cash_drawer",
-    "delete_sale",
     "delete_account",
 ];
 
@@ -429,6 +428,10 @@ async fn handle_mcp_rpc(
         "ping" => rpc_ok(id, json!({})),
         "tools/list" => {
             let mut tools = mcp_tool_definitions();
+            // Deleting a sale is only for Kivo AI, where every call waits for the user.
+            if !agent_run {
+                tools.retain(|t| t["name"] != "delete_sale");
+            }
             if !full_access {
                 tools.retain(|t| t["name"].as_str().is_some_and(is_read_only_tool));
             }
@@ -497,6 +500,13 @@ async fn handle_mcp_rpc(
                 );
             }
 
+            if tool_name == "delete_sale" && !super::agent_approval::may_delete_sales(&bearer) {
+                return rpc_ok(
+                    id,
+                    json!({ "content": [{ "type": "text", "text": "Error: akun ini tidak punya izin Hapus Transaksi Penjualan, atau sambungan ini bukan Kivo AI. Tidak ada yang dihapus. Minta pemilik menghapusnya atau memberi izin." }], "isError": true }),
+                );
+            }
+
             {
                 let mut rt = MCP_RUNTIME.write().await;
                 rt.total_calls += 1;
@@ -561,6 +571,7 @@ fn is_write_tool(name: &str) -> bool {
             | "create_purchase_order"
             | "receive_goods_direct"
             | "create_sale"
+            | "delete_sale"
             | "create_promo"
             | "toggle_promo_active"
             | "create_account"
@@ -971,6 +982,18 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         // ─── SALES & REPORTS ──────────────────────────────────────────
+        json!({
+            "name": "delete_sale",
+            "description": "Permanently delete one sale (void a receipt): the sale, its payments, returns and journal entries are removed and the stock goes back. Cannot be undone. Get sale_id from get_sales by matching transaction_no. The user approves each sale.",
+            "annotations": { "destructiveHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sale_id": { "type": "string", "description": "The sale's id from get_sales (not the receipt number)" }
+                },
+                "required": ["sale_id"]
+            }
+        }),
         json!({
             "name": "get_sales",
             "description": "Get recent sales transactions.",
@@ -1646,6 +1669,17 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
                 serde_json::from_value(args.clone()).map_err(|e| format!("Invalid health record input: {}", e))?;
             let res = crate::commands::health::save_health_record_pool(&ctx.pool, input).await?;
             Ok(serde_json::to_value(res).unwrap_or_default())
+        }
+        "delete_sale" => {
+            let sale_id = args.get("sale_id").and_then(|v| v.as_str()).ok_or("sale_id is required")?.to_string();
+            let no: Option<String> = sqlx::query_scalar("SELECT transaction_no FROM sales WHERE id = ?")
+                .bind(&sale_id)
+                .fetch_optional(&ctx.pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            let no = no.ok_or("Transaksi tidak ditemukan. Ambil sale_id dari get_sales.")?;
+            crate::commands::sales::delete_sale(sale_id.clone(), state).await?;
+            Ok(json!({ "deleted": true, "sale_id": sale_id, "transaction_no": no }))
         }
         "get_sales" => {
             let mut sales = crate::commands::sales::get_sales(branch_id, None, state).await?;

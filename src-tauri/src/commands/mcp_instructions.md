@@ -43,6 +43,8 @@ also readable as the resource `kivo://docs/instructions`.
   `base unit`. Use stock tools for quantity.
 - `delete_item` is a soft delete (deactivates). `delete_category` / `delete_brand` fail if
   in use; they never delete items.
+- `delete_sale` cancels (voids) a receipt for good and returns its stock. Use it only when the user asks,
+  find the `sale_id` with `get_sales`, and delete one sale per call. The user approves each one.
 - Owner/sysadmin/user-admin, cloud-config and database-reset operations are blocked over MCP.
 - Large listings: there are no row or character caps; omit `per_page`/`limit` (or pass `0`) to get all rows, or pass `per_page`/`limit`/`fields` when you only want a subset. Counts come back in `total`.
 - Write tools trigger a UI refresh; there is no need to poll.

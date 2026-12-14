@@ -32,6 +32,8 @@ struct Run {
     tools: HashSet<String>,
     /// Attachments the assistant has not managed to read yet.
     unread: Vec<String>,
+    /// The user of this run holds `sales.delete`.
+    delete_sales: bool,
 }
 
 struct Slot {
@@ -69,9 +71,22 @@ pub struct ApprovalView {
 pub fn mint(session_id: &str) -> String {
     let token = format!("kivo_ag_{}", Uuid::new_v4().simple());
     if let Ok(mut runs) = RUNS.lock() {
-        runs.insert(token.clone(), Run { session_id: session_id.into(), approve_all: false, tools: HashSet::new(), unread: Vec::new() });
+        runs.insert(token.clone(), Run { session_id: session_id.into(), approve_all: false, tools: HashSet::new(), unread: Vec::new(), delete_sales: false });
     }
     token
+}
+
+/// Off until granted: whoever starts a run has to check the user's own permission.
+pub fn allow_sale_delete(token: &str) {
+    if let Ok(mut runs) = RUNS.lock() {
+        if let Some(run) = runs.get_mut(token) {
+            run.delete_sales = true;
+        }
+    }
+}
+
+pub fn may_delete_sales(token: &str) -> bool {
+    RUNS.lock().map(|r| r.get(token).is_some_and(|run| run.delete_sales)).unwrap_or(false)
 }
 
 /// While any attachment is unread nothing may be changed, so no record is made from guessed contents.
@@ -342,6 +357,7 @@ fn tool_title(tool: &str) -> String {
         "cancel_purchase_order" => "Batalkan pesanan pembelian".into(),
         "receive_goods_direct" => "Terima barang langsung".into(),
         "create_sale" => "Catat penjualan".into(),
+        "delete_sale" => "Hapus transaksi penjualan".into(),
         "create_promo" => "Buat promo".into(),
         "toggle_promo_active" => "Aktifkan/nonaktifkan promo".into(),
         "delete_promo" => "Hapus promo".into(),
@@ -448,6 +464,22 @@ async fn describe(pool: &SqlitePool, tool: &str, args: &Value) -> Summary {
             let line = short(&adjust.to_string(), 160);
             return Summary { title: "Ubah harga/stok massal dengan rumus".into(), count: 1, lines: vec![line], more: 0 };
         }
+    }
+    // The receipt number and total, so the user knows which sale is about to disappear.
+    if tool == "delete_sale" {
+        let id = args.get("sale_id").and_then(|v| v.as_str()).unwrap_or_default();
+        let found: Option<(String, f64, String)> =
+            sqlx::query_as("SELECT transaction_no, grand_total, datetime(created_at, 'localtime') FROM sales WHERE id = ?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+        let line = match found {
+            Some((no, total, at)) => format!("{no}: total Rp {total:.0}, {at}"),
+            None => short(id, 40),
+        };
+        return Summary { title: base, count: 1, lines: vec![line], more: 0 };
     }
     let lines = if args.is_object() { vec![line_of(pool, args).await] } else { Vec::new() };
     let lines = lines.into_iter().filter(|l| !l.is_empty()).collect();
@@ -591,6 +623,15 @@ mod tests {
         assert!(stuck.await.unwrap().is_err());
         assert!(!is_agent_token(&token));
         assert!(list().iter().all(|v| v.session_id != "chat-1"));
+    }
+
+    #[test]
+    fn deleting_sales_needs_its_own_grant() {
+        let (a, b) = (mint("s-del-1"), mint("s-del-2"));
+        assert!(!may_delete_sales(&a) && !may_delete_sales("kivo_mcp_external"));
+        allow_sale_delete(&a);
+        assert!(may_delete_sales(&a) && !may_delete_sales(&b));
+        assert!(is_destructive("delete_sale"));
     }
 
     #[test]

@@ -227,6 +227,8 @@ mod desktop {
                 // The Kivo tools, when the MCP server is on. Changes still wait for approval inside Kivo.
                 if let Some(mcp) = super::super::mcp::agent_access(Some(&format!("terminal-{}", id))).await {
                     grants.token = Some(mcp.1.clone());
+                    // The terminal is owner-only (see `term_open`).
+                    super::super::agent_approval::allow_sale_delete(&mcp.1);
                     match provider {
                         "claude" => {
                             let file = super::super::agent::ai_dir(app, "tmp")?.join(format!("mcp-terminal-{}.json", id));

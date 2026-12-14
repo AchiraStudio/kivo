@@ -1009,6 +1009,9 @@ pub async fn agent_send(
         }
         return Err("Server MCP Kivo mati. Nyalakan di Pengaturan → MCP Server.".into());
     };
+    if user.permissions.iter().any(|p| p == "*" || p == "sales.delete") {
+        agent_approval::allow_sale_delete(&mcp.1);
+    }
 
     let branch_id = user.branch_id.clone().unwrap_or_else(|| "branch_001".into());
     // A long conversation is summarized first and continued in a fresh one, whichever CLI it runs on.
