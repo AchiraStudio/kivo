@@ -32,6 +32,9 @@ also readable as the resource `kivo://docs/instructions`.
   `adjust` operations, show the preview to the user, then repeat with `dry_run: false`.
 - Stock: `adjust_stock` for one correction, `bulk_stock_opname` for a counted inventory,
   `receive_goods_direct` for supplier deliveries (this also updates cost).
+- Documents on PC: `get_file_content` reads Excel (`.xlsx`, `.xls`, `.ods`), PDF text, Word (`.docx`),
+  PowerPoint (`.pptx`), HTML, CSV, JSON, and plain-text files by path. For scanned/image PDFs or images,
+  use your native visual file-reading tool (`Read` / `read_file`) on the same path.
 - Analysis: `get_margin_report`, `get_reorder_suggestions`, `get_dead_stock`,
   `get_abc_analysis`, `get_data_quality_report`, plus the `get_sales_*` / `get_profit_loss` tools.
 

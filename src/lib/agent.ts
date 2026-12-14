@@ -149,11 +149,12 @@ export interface UsageBucket { window: '5h' | 'weekly'; remaining: number; reset
 export interface UsageGroup { name: string; models: string; buckets: UsageBucket[] }
 export interface Usage { provider: ProviderId; updated_at: string; groups: UsageGroup[]; note: string }
 
-export interface TermInfo { id: string; provider: ProviderId; mode: 'cli' | 'setup' | 'login'; title: string; alive: boolean }
+export interface TermInfo { id: string; provider: ProviderId; mode: 'cli' | 'setup' | 'login'; title: string; alive: boolean; cwd?: string }
 export const termOpen = (
   token: string, provider: ProviderId, mode: TermInfo['mode'], cols: number, rows: number, remote = false,
   start?: { model: string; effort: string },
-) => invoke<TermInfo>('term_open', { token, provider, mode, remote, cols, rows, model: start?.model, effort: start?.effort });
+  cwd?: string,
+) => invoke<TermInfo>('term_open', { token, provider, mode, remote, cols, rows, model: start?.model, effort: start?.effort, cwd: cwd || undefined });
 export const termWrite = (token: string, id: string, data: string) => invoke<void>('term_write', { token, id, data });
 export const termResize = (token: string, id: string, cols: number, rows: number) => invoke<void>('term_resize', { token, id, cols, rows });
 export const termAttach = (token: string, id: string) => invoke<{ data: string; end: number }>('term_attach', { token, id });

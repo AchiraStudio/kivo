@@ -369,6 +369,19 @@ pub fn definitions() -> Vec<Value> {
             json!({ "po_id": { "type": "string" } }),
             &["po_id"],
         ),
+        tool(
+            "get_file_content",
+            "Read a local document on this PC as clean text: Excel (.xlsx, .xlsm, .xlsb, .xls, .ods, including HTML/XML-exported .xls), PDF, Word (.docx), OpenDocument (.odt), PowerPoint (.pptx), HTML, CSV, TSV, JSON, XML, TXT and other text files. Supports sheet selection for Excel and character pagination for large files. Use this for any spreadsheet, Office document, or PDF text extraction; for scanned/image PDFs or images, use your native visual Read/read_file tool on the same path.",
+            true,
+            false,
+            json!({
+                "path": { "type": "string", "description": "Full local file path on this PC (e.g. C:/Users/.../faktur.pdf or D:/stok.xlsx)" },
+                "sheet": { "type": "string", "description": "Optional Excel worksheet name (case-insensitive) to read only that sheet" },
+                "offset_chars": { "type": "integer", "description": "Starting character offset for paging large files (default 0)" },
+                "max_chars": { "type": "integer", "description": "Maximum characters to return per call (default 100000, max 300000)" }
+            }),
+            &["path"],
+        ),
     ]
 }
 
@@ -426,6 +439,7 @@ pub async fn execute(
                 .await
                 .map(|_| json!({ "po_id": id, "status": "cancelled" }))
         }
+        "get_file_content" => read_local_file_tool(Some(app), args),
         _ => return None,
     })
 }
@@ -1736,6 +1750,95 @@ async fn create_purchase_order(pool: &SqlitePool, app: &AppHandle, args: &Value,
     Ok(json!({ "po_id": po_id, "status": "sent", "line_count": count, "estimated_total": round2(estimate) }))
 }
 
+fn is_blocked_kivo_internal(path: &std::path::Path, data_dir: Option<&std::path::Path>) -> bool {
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(fname.as_str(), "kivo.db" | "kivo.db-wal" | "kivo.db-shm" | "kivo.db-journal") {
+        return true;
+    }
+    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if let Some(dir) = data_dir {
+        let base = dir.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let base = base.trim_end_matches('/');
+        if norm.starts_with(base) {
+            if (fname.starts_with("mcp-") && fname.ends_with(".json")) || norm.ends_with("/.agents/mcp_config.json") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn read_local_file_tool(app: Option<&AppHandle>, args: &Value) -> Result<Value, String> {
+    let raw_path = req_str(args, "path")?;
+    let trimmed = raw_path.trim().trim_matches('"').trim_matches('\'');
+    let path = std::path::PathBuf::from(trimmed);
+    if !path.is_file() {
+        return Err(format!("File tidak ditemukan: {}", trimmed));
+    }
+    let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let data_dir = app.and_then(|a| crate::db::connection::data_dir(a).ok());
+    if is_blocked_kivo_internal(&canonical, data_dir.as_deref()) || is_blocked_kivo_internal(&path, data_dir.as_deref()) {
+        return Err("File internal Kivo tidak boleh dibaca langsung lewat tool ini.".into());
+    }
+    let meta = std::fs::metadata(&path).map_err(|e| format!("Gagal membaca metadata file: {}", e))?;
+    if meta.len() as usize > super::agent_files::MAX_FILE_BYTES {
+        return Err("File terlalu besar (maksimal 50 MB).".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let norm_path = path.to_string_lossy().replace('\\', "/");
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp") {
+        return Ok(json!({
+            "name": name,
+            "path": norm_path,
+            "is_image": true,
+            "hint": "This is an image file. Open it directly with your native visual file-reading tool (Read / read_file)."
+        }));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Gagal membaca file: {}", e))?;
+    let sheet = arg_str(args, "sheet").filter(|s| !s.is_empty());
+    match super::agent_files::extract_sheet(&name, &bytes, sheet.as_deref()) {
+        Ok(file) => {
+            let offset = args.get("offset_chars").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let max_chars = args
+                .get("max_chars")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).clamp(1_000, 300_000))
+                .unwrap_or(100_000);
+            let total_chars = file.text.chars().count();
+            let slice: String = file.text.chars().skip(offset).take(max_chars).collect();
+            let returned_chars = slice.chars().count();
+            let has_more = offset.saturating_add(returned_chars) < total_chars;
+            Ok(json!({
+                "name": file.name,
+                "path": norm_path,
+                "note": file.note,
+                "total_chars": total_chars,
+                "offset_chars": offset,
+                "returned_chars": returned_chars,
+                "has_more": has_more,
+                "text": slice
+            }))
+        }
+        Err(reason) if ext == "pdf" || bytes.starts_with(b"%PDF") => Ok(json!({
+            "name": name,
+            "path": norm_path,
+            "scanned_or_unreadable_text": true,
+            "reason": reason,
+            "hint": "This PDF has no extractable text layer (likely a scan or custom font encoding). Open the same path with your native visual file-reading tool (Read / read_file) to read it directly."
+        })),
+        Err(reason) => Err(reason),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1776,6 +1879,29 @@ mod tests {
         for needle in ["Rupiah", "avg_hpp", "dry_run", "bulk_update_items"] {
             assert!(INSTRUCTIONS.contains(needle), "instructions missing {}", needle);
         }
+    }
+
+    #[test]
+    fn get_file_content_reads_local_docs_and_blocks_kivo_db() {
+        let dir = std::env::temp_dir().join(format!("kivo_file_tool_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("faktur.csv");
+        std::fs::write(&csv, "item,qty,harga\nSanmol,6,21368\n").unwrap();
+        let out = read_local_file_tool(None, &json!({ "path": csv.to_string_lossy() })).unwrap();
+        assert_eq!(out["name"], "faktur.csv");
+        assert!(out["text"].as_str().unwrap().contains("Sanmol,6,21368"));
+        assert_eq!(out["has_more"], false);
+
+        let html_xls = dir.join("laporan.xls");
+        std::fs::write(&html_xls, "<table><tr><td>Antimo</td><td>5739</td></tr></table>").unwrap();
+        let out = read_local_file_tool(None, &json!({ "path": html_xls.to_string_lossy() })).unwrap();
+        assert!(out["text"].as_str().unwrap().contains("Antimo\t5739"));
+
+        let fake_db = dir.join("kivo.db");
+        std::fs::write(&fake_db, b"SQLite format 3\0").unwrap();
+        assert!(read_local_file_tool(None, &json!({ "path": fake_db.to_string_lossy() })).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
     // ── integration tests against a real database with the app's migrations ──
 

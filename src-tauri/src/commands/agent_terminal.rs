@@ -17,6 +17,7 @@ pub struct TermInfo {
     pub mode: String,
     pub title: String,
     pub alive: bool,
+    pub cwd: String,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -28,7 +29,7 @@ mod desktop {
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
 
     /// What a reconnecting screen gets back: enough to redraw, not the whole history.
     const KEEP_BYTES: usize = 300_000;
@@ -49,10 +50,8 @@ mod desktop {
     struct Grants {
         /// Its own write token.
         token: Option<String>,
-        /// The config file that carries the token (Claude).
+        /// The config file that carries the token (Claude temp config or Antigravity `.agents/mcp_config.json`).
         file: Option<PathBuf>,
-        /// Antigravity keeps the token in its own global config; this is the CLI that can overwrite it.
-        agy: Option<PathBuf>,
     }
 
     impl Grants {
@@ -64,22 +63,10 @@ mod desktop {
             if let Some(file) = self.file.take() {
                 let _ = std::fs::remove_file(file);
             }
-            if let Some(agy) = self.agy.take() {
-                // Another Antigravity terminal or chat answer still needs its own token there.
-                if !agy_in_use() && !super::super::agent::agy_running() {
-                    tauri::async_runtime::spawn(async move {
-                        super::super::agent::restore_agy_server(&agy).await;
-                    });
-                }
-            }
         }
     }
 
     static TERMS: Mutex<Option<HashMap<String, Term>>> = Mutex::new(None);
-
-    pub(super) fn agy_in_use() -> bool {
-        with_terms(|t| t.values().any(|x| x.info.alive && x.info.provider == "agy"))
-    }
 
     fn with_terms<R>(f: impl FnOnce(&mut HashMap<String, Term>) -> R) -> R {
         let mut guard = TERMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,6 +164,22 @@ mod desktop {
         }
     }
 
+    fn resolve_cwd(app: &AppHandle, requested: Option<&str>) -> Result<PathBuf, String> {
+        if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+            let p = PathBuf::from(raw);
+            if p.is_dir() {
+                return Ok(p);
+            }
+            return Err(format!("Folder tidak ditemukan: {}", raw));
+        }
+        if let Ok(home) = app.path().home_dir() {
+            if home.is_dir() {
+                return Ok(home);
+            }
+        }
+        super::super::agent::ai_dir(app, "workspace")
+    }
+
     async fn build(
         app: &AppHandle,
         id: &str,
@@ -184,9 +187,11 @@ mod desktop {
         mode: &str,
         remote: bool,
         start: (&str, &str),
+        cwd: Option<&str>,
         grants: &mut Grants,
-    ) -> Result<(CommandBuilder, String), String> {
-        let workspace: PathBuf = super::super::agent::ai_dir(app, "workspace")?;
+    ) -> Result<(CommandBuilder, String, String), String> {
+        let user_cwd = resolve_cwd(app, cwd)?;
+        let mut launch_cwd = user_cwd.clone();
         let name = match provider {
             "claude" => "Claude Code",
             "codex" => "Codex",
@@ -243,9 +248,20 @@ mod desktop {
                             cb.env("KIVO_MCP_TOKEN", &mcp.1);
                         }
                         _ => {
-                            if let Some(path) = super::super::agent::find_binary(app, "agy") {
-                                super::super::agent::acquire_agy_server(app, &path, &mcp).await?;
-                                grants.agy = Some(path);
+                            // Isolate agy's MCP config in a per-terminal workspace dir so Kivo never
+                            // mutates the user's global `~/.gemini/config/mcp_config.json`, while
+                            // registering the user's working folder (and home dir) via `--add-dir`.
+                            let run_dir = super::super::agent::ai_dir(app, "runs")?.join(format!("terminal-{}", id));
+                            let cfg = super::super::agent::write_agy_workspace_mcp(&run_dir, &mcp)?;
+                            grants.file = Some(cfg);
+                            launch_cwd = run_dir;
+                            cb.arg("--add-dir");
+                            cb.arg(&user_cwd);
+                            if let Ok(home) = app.path().home_dir() {
+                                if home != user_cwd && home.is_dir() {
+                                    cb.arg("--add-dir");
+                                    cb.arg(&home);
+                                }
                             }
                         }
                     }
@@ -255,9 +271,9 @@ mod desktop {
                 (cb, name.to_string())
             }
         };
-        cb.cwd(&workspace);
+        cb.cwd(&launch_cwd);
         cb.env("TERM", "xterm-256color");
-        Ok((cb, title))
+        Ok((cb, title, user_cwd.to_string_lossy().into_owned()))
     }
 
     pub async fn open(
@@ -266,11 +282,12 @@ mod desktop {
         mode: String,
         remote: bool,
         start: (String, String),
+        cwd: Option<String>,
         cols: u16,
         rows: u16,
     ) -> Result<TermInfo, String> {
         let mut grants = Grants::default();
-        let opened = spawn(&app, provider, mode, remote, start, cols, rows, &mut grants).await;
+        let opened = spawn(&app, provider, mode, remote, start, cwd, cols, rows, &mut grants).await;
         if opened.is_err() {
             grants.revoke(&app);
         }
@@ -283,13 +300,14 @@ mod desktop {
         mode: String,
         remote: bool,
         start: (String, String),
+        cwd: Option<String>,
         cols: u16,
         rows: u16,
         grants: &mut Grants,
     ) -> Result<TermInfo, String> {
         let app = app.clone();
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let (cb, title) = build(&app, &id, &provider, &mode, remote, (&start.0, &start.1), grants).await?;
+        let (cb, title, shown_cwd) = build(&app, &id, &provider, &mode, remote, (&start.0, &start.1), cwd.as_deref(), grants).await?;
         let pair = native_pty_system()
             .openpty(PtySize { rows: rows.max(5), cols: cols.max(20), pixel_width: 0, pixel_height: 0 })
             .map_err(|e| format!("Gagal membuat terminal: {}", e))?;
@@ -299,7 +317,7 @@ mod desktop {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let pid = child.process_id().unwrap_or(0);
         let buffer = Arc::new(Mutex::new((Vec::new(), 0u64)));
-        let info = TermInfo { id: id.clone(), provider, mode, title, alive: true };
+        let info = TermInfo { id: id.clone(), provider, mode, title, alive: true, cwd: shown_cwd };
 
         with_terms(|t| {
             t.insert(
@@ -436,6 +454,7 @@ pub async fn term_open(
     remote: Option<bool>,
     model: Option<String>,
     effort: Option<String>,
+    cwd: Option<String>,
     cols: u16,
     rows: u16,
     state: State<'_, AppState>,
@@ -445,11 +464,11 @@ pub async fn term_open(
     {
         let mode = if ["setup", "login"].contains(&mode.as_str()) { mode } else { "cli".to_string() };
         let start = (model.unwrap_or_default(), effort.unwrap_or_default());
-        desktop::open(app, provider, mode, remote.unwrap_or(false), start, cols, rows).await
+        desktop::open(app, provider, mode, remote.unwrap_or(false), start, cwd, cols, rows).await
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = (app, provider, mode, remote, model, effort, cols, rows);
+        let _ = (app, provider, mode, remote, model, effort, cwd, cols, rows);
         Err("Terminal hanya tersedia di aplikasi desktop".into())
     }
 }
@@ -508,13 +527,6 @@ pub async fn term_close(app: AppHandle, token: String, id: String, state: State<
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let _ = (app, id);
     Ok(())
-}
-
-pub(crate) fn agy_in_use() -> bool {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    return desktop::agy_in_use();
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    false
 }
 
 #[cfg(test)]

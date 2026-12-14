@@ -540,7 +540,17 @@ export default function AIWorkspace() {
                 <p className="mb-1.5 text-xs text-warning">Pemilik mengunci semua pilihan untuk asisten ini. Pilih asisten lain.</p>
               )}
               <ApprovalCard items={approvals.filter((a) => a.sessionId === session?.id)} onAnswer={answer} />
-              {approvals.some((a) => a.sessionId !== session?.id) && (
+              {approvals.some((a) => a.sessionId.startsWith('terminal-')) && !showTerminal && (
+                <p className="mb-1.5 text-xs text-warning flex items-center gap-2">
+                  <span>Terminal CLI sedang menunggu persetujuan perubahan data Kivo.</span>
+                  {access?.policy && (
+                    <button type="button" onClick={() => setShowTerminal(true)} className="underline font-semibold cursor-pointer">
+                      Buka Terminal CLI
+                    </button>
+                  )}
+                </p>
+              )}
+              {approvals.some((a) => a.sessionId !== session?.id && !a.sessionId.startsWith('terminal-')) && (
                 <p className="mb-1.5 text-xs text-warning">Chat lain sedang menunggu persetujuan Anda. Buka riwayat untuk melihatnya.</p>
               )}
               <Composer
@@ -618,7 +628,15 @@ export default function AIWorkspace() {
         />
       )}
       {showTerminal && access?.policy && token && (
-        <TerminalModal token={token} providers={providers ?? []} startFor={terminalStart} onRefreshProviders={refreshProviders} onClose={() => setShowTerminal(false)} />
+        <TerminalModal
+          token={token}
+          providers={providers ?? []}
+          startFor={terminalStart}
+          approvals={approvals}
+          onAnswer={answer}
+          onRefreshProviders={refreshProviders}
+          onClose={() => setShowTerminal(false)}
+        />
       )}
       {showImport && access?.policy && token && (
         <ImportModal

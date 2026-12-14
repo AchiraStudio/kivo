@@ -70,14 +70,15 @@ fn both(a: &Option<Vec<String>>, b: &Option<Vec<String>>) -> Option<Vec<String>>
     }
 }
 
-/// Map legacy mode names from older Kivo versions (`plan`, `full`, `edit`, `write`) onto the
-/// current two-mode model (`read`, `store`) while preserving order and deduplicating.
+/// Map legacy mode names from older Kivo versions (`plan`, `full`, `edit`, `write`, `auto`,
+/// `accept-edits`, `default`) onto the current two-mode model (`read`, `store`) while preserving
+/// order and deduplicating.
 fn normalize_modes(list: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for m in list {
         let mapped = match m.as_str() {
             "read" | "plan" => "read",
-            "store" | "full" | "edit" | "write" => "store",
+            "store" | "full" | "edit" | "write" | "auto" | "accept-edits" | "default" => "store",
             _ => continue,
         };
         if !out.iter().any(|x| x == mapped) {
@@ -99,7 +100,7 @@ fn normalize_policy(policy: &mut Policy) {
     if let Some(defaults) = &mut policy.defaults {
         defaults.mode = match defaults.mode.as_str() {
             "plan" => "read".into(),
-            "full" | "edit" | "write" => "store".into(),
+            "full" | "edit" | "write" | "auto" | "accept-edits" | "default" => "store".into(),
             _ => defaults.mode.clone(),
         };
     }

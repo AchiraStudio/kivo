@@ -16,7 +16,7 @@ pub const MAX_FILES: usize = 10;
 pub const MAX_TEXT_CHARS: usize = 3_000_000;
 /// Assistants that cannot open files (Codex without its shell) get the words inside the message, up to this much.
 const INLINE_CHARS: usize = 150_000;
-const MAX_ROWS_PER_SHEET: usize = 3000;
+const MAX_ROWS_PER_SHEET: usize = 20_000;
 
 #[derive(Debug, Serialize)]
 pub struct FileText {
@@ -35,16 +35,19 @@ fn decode_entities(text: &str) -> String {
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ")
         .replace("&amp;", "&")
 }
 
 /// The words inside an Office XML part: each `end` tag closes a paragraph, text sits in `open` tags.
-fn xml_text(xml: &str, text_tag: &str, paragraph_end: &str) -> String {
+/// Optional `cell_end` inserts a tab between table cells so Word tables stay readable.
+fn xml_text_with_cells(xml: &str, text_tag: &str, paragraph_end: &str, cell_end: Option<&str>) -> String {
     let open = format!("<{}", text_tag);
     let close = format!("</{}>", text_tag);
     let mut out = String::new();
     let mut rest = xml;
-    while let Some(next) = rest.find(|c| c == '<').map(|i| &rest[i..]) {
+    while let Some(next) = rest.find('<').map(|i| &rest[i..]) {
         if next.starts_with(&open) && next[open.len()..].starts_with(|c: char| c == '>' || c == ' ') {
             if let (Some(start), Some(end)) = (next.find('>'), next.find(&close)) {
                 if start < end {
@@ -53,12 +56,21 @@ fn xml_text(xml: &str, text_tag: &str, paragraph_end: &str) -> String {
                     continue;
                 }
             }
+        } else if cell_end.is_some_and(|tag| next.starts_with(tag)) {
+            if out.ends_with('\n') {
+                out.pop();
+            }
+            out.push('\t');
         } else if next.starts_with(paragraph_end) {
             out.push('\n');
         }
         rest = &next[1..];
     }
     out
+}
+
+fn xml_text(xml: &str, text_tag: &str, paragraph_end: &str) -> String {
+    xml_text_with_cells(xml, text_tag, paragraph_end, None)
 }
 
 fn zip_entry(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<String> {
@@ -71,7 +83,13 @@ fn zip_entry(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Option
 fn docx(bytes: &[u8]) -> Result<String, String> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "File Word ini rusak".to_string())?;
     let xml = zip_entry(&mut zip, "word/document.xml").ok_or("Isi dokumen Word tidak ditemukan")?;
-    Ok(xml_text(&xml, "w:t", "</w:p>"))
+    Ok(xml_text_with_cells(&xml, "w:t", "</w:p>", Some("</w:tc>")))
+}
+
+fn odt(bytes: &[u8]) -> Result<String, String> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "File OpenDocument ini rusak".to_string())?;
+    let xml = zip_entry(&mut zip, "content.xml").ok_or("Isi dokumen OpenDocument tidak ditemukan")?;
+    Ok(strip_markup(&xml, true))
 }
 
 fn pptx(bytes: &[u8]) -> Result<String, String> {
@@ -90,45 +108,157 @@ fn pptx(bytes: &[u8]) -> Result<String, String> {
     Ok(out)
 }
 
+/// Strip HTML/XML tags while turning table cells into tabs and rows/paragraphs into newlines.
+/// Useful for HTML documents and distributor/ERP exports saved with a `.xls` extension.
+fn strip_markup(raw: &str, is_xml: bool) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    let mut skip_until: Option<&str> = None;
+    while !rest.is_empty() {
+        if let Some(end_tag) = skip_until {
+            let lower = rest.to_ascii_lowercase();
+            if let Some(pos) = lower.find(end_tag) {
+                rest = &rest[pos + end_tag.len()..];
+                skip_until = None;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if let Some(lt) = rest.find('<') {
+            if lt > 0 {
+                out.push_str(&decode_entities(&rest[..lt]));
+            }
+            let after_lt = &rest[lt + 1..];
+            let Some(gt) = after_lt.find('>') else { break };
+            let tag_raw = after_lt[..gt].trim();
+            let tag_lower = tag_raw.to_ascii_lowercase();
+            let name = tag_lower.split(|c: char| c.is_whitespace() || c == '/').find(|s| !s.is_empty()).unwrap_or("");
+            let closing = tag_lower.starts_with('/');
+            if !is_xml && !closing && matches!(name, "script" | "style") {
+                skip_until = Some(if name == "script" { "</script>" } else { "</style>" });
+            } else if closing && matches!(name, "td" | "th" | "cell" | "ss:cell" | "table:table-cell") {
+                out.push('\t');
+            } else if (closing && matches!(name, "tr" | "p" | "div" | "li" | "row" | "ss:row" | "table:table-row" | "text:p" | "text:h" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"))
+                || (!closing && matches!(name, "br"))
+            {
+                out.push('\n');
+            }
+            rest = &after_lt[gt + 1..];
+        } else {
+            out.push_str(&decode_entities(rest));
+            break;
+        }
+    }
+    out.lines()
+        .map(|l| l.trim_end_matches('\t').trim_end())
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Convert an Excel serial date (days since 1899-12-30) into `YYYY-MM-DD` (plus `HH:MM:SS` if non-midnight).
+fn excel_serial_to_string(serial: f64) -> String {
+    if !serial.is_finite() || serial < 0.0 || serial > 2_958_465.0 {
+        return format!("{}", serial);
+    }
+    let Some(base) = chrono::NaiveDate::from_ymd_opt(1899, 12, 30) else {
+        return format!("{}", serial);
+    };
+    let days = serial.floor() as i64;
+    let frac = serial - serial.floor();
+    let Some(date) = base.checked_add_signed(chrono::Duration::days(days)) else {
+        return format!("{}", serial);
+    };
+    let secs = (frac * 86_400.0).round() as u32;
+    if secs == 0 || secs >= 86_400 {
+        date.format("%Y-%m-%d").to_string()
+    } else {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        format!("{} {:02}:{:02}:{:02}", date.format("%Y-%m-%d"), h, m, s)
+    }
+}
+
 fn cell(value: &Data) -> String {
     match value {
         Data::Empty => String::new(),
         Data::Float(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", *f as i64),
+        Data::DateTime(dt) => excel_serial_to_string(dt.as_f64()),
+        Data::DateTimeIso(s) | Data::DurationIso(s) => s.replace(['\t', '\n', '\r'], " "),
         other => other.to_string().replace(['\t', '\n', '\r'], " "),
     }
 }
 
-fn spreadsheet(bytes: &[u8]) -> Result<(String, String), String> {
-    let mut book = open_workbook_auto_from_rs(Cursor::new(bytes.to_vec())).map_err(|e| format!("File Excel tidak bisa dibuka: {}", e))?;
-    let names = book.sheet_names();
-    let mut out = String::new();
-    let mut cut = false;
-    for name in &names {
-        let Ok(range) = book.worksheet_range(name) else { continue };
-        out.push_str(&format!("--- Sheet: {} ---\n", name));
-        for (n, row) in range.rows().enumerate() {
-            if n >= MAX_ROWS_PER_SHEET {
-                out.push_str(&format!("(baris selanjutnya dipotong, total {} baris)\n", range.height()));
-                cut = true;
-                break;
+fn spreadsheet(bytes: &[u8], only_sheet: Option<&str>) -> Result<(String, String), String> {
+    match open_workbook_auto_from_rs(Cursor::new(bytes.to_vec())) {
+        Ok(mut book) => {
+            let names = book.sheet_names();
+            let selected: Vec<String> = match only_sheet.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(want) => {
+                    let found: Vec<String> = names.iter().filter(|n| n.eq_ignore_ascii_case(want)).cloned().collect();
+                    if found.is_empty() {
+                        return Err(format!("Sheet '{}' tidak ditemukan. Sheet yang ada: {}", want, names.join(", ")));
+                    }
+                    found
+                }
+                None => names.clone(),
+            };
+            let mut out = String::new();
+            let mut cut = false;
+            for name in &selected {
+                let Ok(range) = book.worksheet_range(name) else { continue };
+                out.push_str(&format!("--- Sheet: {} ---\n", name));
+                for (n, row) in range.rows().enumerate() {
+                    if n >= MAX_ROWS_PER_SHEET {
+                        out.push_str(&format!("(baris selanjutnya dipotong, total {} baris)\n", range.height()));
+                        cut = true;
+                        break;
+                    }
+                    let line = row.iter().map(cell).collect::<Vec<_>>().join("\t");
+                    if !line.trim().is_empty() {
+                        out.push_str(&line);
+                        out.push('\n');
+                    }
+                }
             }
-            let line = row.iter().map(cell).collect::<Vec<_>>().join("\t");
-            if !line.trim().is_empty() {
-                out.push_str(&line);
-                out.push('\n');
+            let note = format!("{} sheet{}", names.len(), if cut { ", baris dipotong" } else { "" });
+            Ok((out, note))
+        }
+        Err(err) => {
+            // Many distributor/ERP/marketplace `.xls` exports are actually HTML tables, SpreadsheetML XML, or CSV/TSV.
+            if let Some(raw) = plain(bytes) {
+                let trimmed = raw.trim_start();
+                let lower = trimmed.chars().take(256).collect::<String>().to_ascii_lowercase();
+                if lower.starts_with("<html") || lower.starts_with("<!doctype") || lower.contains("<table") {
+                    let text = strip_markup(&raw, false);
+                    if !text.trim().is_empty() {
+                        return Ok((text, "HTML table (.xls)".into()));
+                    }
+                }
+                if lower.starts_with("<?xml") || lower.contains("<workbook") || lower.contains("<worksheet") {
+                    let text = strip_markup(&raw, true);
+                    if !text.trim().is_empty() {
+                        return Ok((text, "XML spreadsheet (.xls)".into()));
+                    }
+                }
+                // Plain CSV/TSV saved with a `.xls` extension.
+                if trimmed.contains(',') || trimmed.contains(';') || trimmed.contains('\t') {
+                    return Ok((raw, "teks (.xls)".into()));
+                }
             }
+            Err(format!("File Excel tidak bisa dibuka: {}", err))
         }
     }
-    let note = format!("{} sheet{}", names.len(), if cut { ", baris dipotong" } else { "" });
-    Ok((out, note))
 }
 
 fn pdf(bytes: &[u8]) -> Result<String, String> {
     let text = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes))
         .map_err(|_| "PDF ini tidak bisa dibaca".to_string())?
         .map_err(|_| "PDF ini tidak bisa dibaca (terkunci kata sandi atau rusak)".to_string())?;
-    if text.trim().len() < 20 {
-        return Err("PDF ini tidak berisi teks (mungkin hasil scan). Tempel halamannya sebagai gambar.".into());
+    if text.trim().is_empty() {
+        return Err("PDF ini tidak berisi teks (mungkin hasil scan).".into());
     }
     Ok(text)
 }
@@ -137,6 +267,10 @@ fn pdf(bytes: &[u8]) -> Result<String, String> {
 fn plain(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return String::from_utf16(&units).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         return String::from_utf16(&units).ok();
     }
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
@@ -151,6 +285,10 @@ fn plain(bytes: &[u8]) -> Option<String> {
 }
 
 pub fn extract(name: &str, bytes: &[u8]) -> Result<FileText, String> {
+    extract_sheet(name, bytes, None)
+}
+
+pub fn extract_sheet(name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<FileText, String> {
     if bytes.is_empty() {
         return Err(format!("{} kosong", name));
     }
@@ -161,16 +299,21 @@ pub fn extract(name: &str, bytes: &[u8]) -> Result<FileText, String> {
     let mut text = match extension(name).as_str() {
         "pdf" => pdf(bytes)?,
         "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => {
-            let (text, sheets) = spreadsheet(bytes)?;
+            let (text, sheets) = spreadsheet(bytes, sheet)?;
             note = sheets;
             text
         }
         "docx" => docx(bytes)?,
+        "odt" => odt(bytes)?,
         "pptx" => pptx(bytes)?,
+        "html" | "htm" => {
+            let raw = plain(bytes).ok_or_else(|| format!("{} tidak bisa dibaca", name))?;
+            strip_markup(&raw, false)
+        }
         _ if bytes.starts_with(b"%PDF") => pdf(bytes)?,
         _ => plain(bytes).ok_or_else(|| {
             format!(
-                "{} belum bisa dibaca AI. Yang didukung: PDF, Excel, Word, PowerPoint, gambar, dan file teks (CSV, TXT, JSON, dan sejenisnya).",
+                "{} belum bisa dibaca sebagai teks. Yang didukung: PDF, Excel, Word, PowerPoint, gambar, dan file teks (CSV, TXT, JSON, XML, HTML, dan sejenisnya).",
                 name
             )
         })?,
@@ -212,7 +355,7 @@ pub fn dir(app: &AppHandle, session_id: &str) -> Result<PathBuf, String> {
 }
 
 fn needs_text_copy(name: &str, bytes: &[u8]) -> bool {
-    matches!(extension(name).as_str(), "pdf" | "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "docx" | "pptx") || bytes.starts_with(b"%PDF")
+    matches!(extension(name).as_str(), "pdf" | "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "docx" | "odt" | "pptx") || bytes.starts_with(b"%PDF")
 }
 
 /// Keep every attached file. Whatever its type, an assistant can open it by path, the same way it opens
@@ -288,7 +431,15 @@ pub fn note(files: &[Saved], opens_paths: bool, budget: usize, say_where: bool) 
                 left = left.saturating_sub(n);
                 let shown: String = text.chars().take(INLINE_CHARS).collect();
                 let cut = if n > INLINE_CHARS { "\n(cut here: the rest cannot be shown, so record nothing from it)" } else { "" };
-                let kept = if opens_paths && say_where { format!(" (also saved at {})", slashes(&f.read_path)) } else { String::new() };
+                let kept = if opens_paths && say_where {
+                    if f.read_path != f.path {
+                        format!(" (also saved at {}, original at {})", slashes(&f.read_path), slashes(&f.path))
+                    } else {
+                        format!(" (also saved at {})", slashes(&f.read_path))
+                    }
+                } else {
+                    String::new()
+                };
                 texts.push_str(&format!("\n\nBEGIN FILE {}{}\n{}{}\nEND FILE {}", f.name, kept, shown, cut, f.name));
             }
             _ => {
@@ -416,8 +567,32 @@ mod tests {
             assert!(missing.is_empty() && !text.contains("kivo files"), "{text}");
         }
         let (text, _) = note(&saved, true, 8_000, true);
-        assert!(text.contains(&format!("(also saved at {})", slashes(&saved[0].read_path))), "{text}");
+        assert!(text.contains(&format!("(also saved at {}, original at {})", slashes(&saved[0].read_path), slashes(&saved[0].path))), "{text}");
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn html_and_xml_disguised_xls_files_and_excel_dates_are_read() {
+        let html_xls = b"<html><body><table><tr><th>Item</th><th>Harga</th></tr><tr><td>Sanmol</td><td>21368</td></tr></table></body></html>";
+        let f = extract("faktur.xls", html_xls).unwrap();
+        assert!(f.text.contains("Item\tHarga") && f.text.contains("Sanmol\t21368"), "{}", f.text);
+
+        let xml_xls = br#"<?xml version="1.0"?><Workbook><Worksheet><Table><Row><Cell><Data>Antimo</Data></Cell><Cell><Data>5739</Data></Cell></Row></Table></Worksheet></Workbook>"#;
+        let f = extract("export.xls", xml_xls).unwrap();
+        assert!(f.text.contains("Antimo\t5739"), "{}", f.text);
+
+        assert_eq!(excel_serial_to_string(46369.0), "2026-12-13");
+        assert_eq!(excel_serial_to_string(46369.5), "2026-12-13 12:00:00");
+    }
+
+    #[test]
+    fn word_tables_and_utf16be_are_read_cleanly() {
+        let xml = r#"<w:document><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Obat</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Qty</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#;
+        let f = extract("tabel.docx", &zip_with(&[("word/document.xml", xml)])).unwrap();
+        assert!(f.text.contains("Obat\tQty"), "{:?}", f.text);
+
+        let utf16be: Vec<u8> = [0xFE, 0xFF].into_iter().chain("Halo".encode_utf16().flat_map(|u| u.to_be_bytes())).collect();
+        assert_eq!(extract("a.txt", &utf16be).unwrap().text, "Halo");
     }
 
     #[test]

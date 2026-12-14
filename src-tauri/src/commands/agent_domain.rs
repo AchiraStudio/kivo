@@ -48,7 +48,8 @@ impl ProviderId {
     }
 
     pub fn capabilities(self) -> Capabilities {
-        Capabilities { concurrent_runs: self != Self::Agy, reads_attached_files: self != Self::Codex }
+        // Every provider gets its own per-session MCP config, so all of them can run concurrently.
+        Capabilities { concurrent_runs: true, reads_attached_files: self != Self::Codex }
     }
 }
 
@@ -128,9 +129,8 @@ mod tests {
     }
 
     #[test]
-    fn only_antigravity_runs_one_at_a_time() {
-        let alone: Vec<_> = ProviderId::ALL.into_iter().filter(|p| !p.capabilities().concurrent_runs).collect();
-        assert_eq!(alone, [ProviderId::Agy]);
+    fn all_providers_support_concurrent_runs() {
+        assert!(ProviderId::ALL.into_iter().all(|p| p.capabilities().concurrent_runs));
     }
 
     #[test]

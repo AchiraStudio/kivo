@@ -234,6 +234,8 @@ pub async fn start_mcp_server(pool: SqlitePool, app_handle: AppHandle, port: u16
         Ok((listener, port)) => {
             let addr = format!("127.0.0.1:{}", port);
             let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let url = format!("http://{}/mcp", addr);
+            let token_for_heal = token.clone();
             {
                 let mut rt = MCP_RUNTIME.write().await;
                 rt.running = true;
@@ -242,7 +244,13 @@ pub async fn start_mcp_server(pool: SqlitePool, app_handle: AppHandle, port: u16
                 rt.token = token;
                 rt.shutdown_tx = Some(tx);
             }
-            println!("🔌 [MCP] Kivo MCP server auto-started on http://{}/mcp", addr);
+            println!("🔌 [MCP] Kivo MCP server auto-started on {}", url);
+            // Heal any stale ephemeral read-only token (`kivo_ro_` / `kivo_ag_`) that older Kivo
+            // versions left in Antigravity's global MCP config.
+            let heal_handle = app_handle.clone();
+            tokio::spawn(async move {
+                super::agent::heal_agy_global_mcp(&heal_handle, &url, &token_for_heal);
+            });
 
             tokio::spawn(async move {
                 let server = axum::serve(listener, router).with_graceful_shutdown(async {
@@ -1816,7 +1824,7 @@ pub async fn set_mcp_enabled(
 }
 
 #[tauri::command]
-pub async fn regenerate_mcp_token(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn regenerate_mcp_token(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let new_token = format!("kivo_mcp_{}", Uuid::new_v4().simple());
     sqlx::query(
         "INSERT INTO global_settings (key, value) VALUES ('mcp_api_token', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1826,8 +1834,12 @@ pub async fn regenerate_mcp_token(state: State<'_, AppState>) -> Result<String, 
     .await
     .map_err(|e| e.to_string())?;
 
-    let mut rt = MCP_RUNTIME.write().await;
-    rt.token = new_token.clone();
+    let url = {
+        let mut rt = MCP_RUNTIME.write().await;
+        rt.token = new_token.clone();
+        format!("http://127.0.0.1:{}/mcp", rt.port)
+    };
+    super::agent::heal_agy_global_mcp(&app, &url, &new_token);
     Ok(new_token)
 }
 

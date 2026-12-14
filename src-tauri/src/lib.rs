@@ -79,6 +79,9 @@ pub fn run() {
             if let Ok(dir) = commands::agent::ai_dir(&handle, "tmp") {
                 commands::agent_terminal::remove_stale_token_files(&dir);
             }
+            if let Ok(runs) = commands::agent::ai_dir(&handle, "runs") {
+                commands::agent::remove_stale_run_mcp_configs(&runs);
+            }
 
             // Spawn LAN Auto-Discovery and Embedded Local Server only if setup completed and enabled
             let pool_for_lan = pool.clone();

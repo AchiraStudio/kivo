@@ -197,13 +197,6 @@ struct Run {
 
 lazy_static! {
     static ref RUNNING: Mutex<HashMap<String, Run>> = Mutex::new(HashMap::new());
-    static ref AGY_CONFIG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
-    static ref SAVED_AGY_MCP: Mutex<Option<(String, String)>> = Mutex::new(None);
-}
-
-/// Whether an Antigravity answer is being written right now.
-pub(crate) fn agy_running() -> bool {
-    RUNNING.lock().map(|r| r.values().any(|run| run.provider == Provider::Agy)).unwrap_or(false)
 }
 
 fn is_running(id: &str) -> bool {
@@ -574,6 +567,7 @@ fn instructions(branch_id: &str, mode: &str) -> String {
         "You are Kivo AI, the assistant inside Kivo, a point-of-sale and inventory app for Indonesian shops. \
          Use the kivo MCP tools for anything about this store. The active branch_id is {}. Money is in Rupiah. \
          Reply in the language the user writes in, and keep it short and clear for a shop owner, not a programmer. \
+         You can read files the user attaches or references by path on this PC: use the kivo get_file_content tool for Excel (.xlsx, .xls, .ods), Word (.docx), PowerPoint (.pptx), CSV, text, or PDF text, and use your native file reading tool (Read or read_file) for scanned/image PDFs, images, or visual verification. \
          You can change store data with the kivo tools. Just call the tool: Kivo itself shows the user what will change and asks for approval, so do not ask for permission in the chat first. \
          Every approval is a question to the user, so ask for as few as possible: use the bulk tools (bulk_add_items, bulk_update_items, bulk_stock_opname) with every row in ONE call instead of one call per item, and preview with dry_run when it is offered (previews need no approval). \
          If the user turns a change down, do not try it again or work around it; say what was not done and ask what they want instead. \
@@ -608,46 +602,36 @@ struct Launch {
     stdin: Option<String>,
     /// File holding the MCP token, removed when the run ends.
     secret_file: Option<PathBuf>,
+    /// Optional per-run working directory (used by Antigravity for `.agents/mcp_config.json`).
+    cwd: Option<PathBuf>,
 }
 
-fn claude_read_rule(dir: &Path, tail: &str) -> String {
-    let norm = dir.to_string_lossy().replace('\\', "/").replace(':', "");
-    let base = norm.trim_start_matches('/').trim_end_matches('/');
-    if tail.is_empty() {
-        format!("Read(//{}/**)", base)
-    } else {
-        format!("Read(//{}/{})", base, tail)
-    }
-}
-
-/// Built-in tools and allow-rules passed to Claude Code: Kivo MCP, optional web search, and
-/// `Read` scoped to Claude's own spilled tool-results and the chat's attached files and pictures.
-/// Shell and file-writing tools are never enabled.
-fn claude_tool_rules(web: bool, home: Option<&Path>, chat_dirs: &[PathBuf]) -> (Vec<&'static str>, Vec<String>) {
-    let mut tools: Vec<&'static str> = vec!["Read"];
-    let mut allowed = vec!["mcp__kivo".to_string()];
+/// Built-in read-only tools and allow-rules passed to Claude Code: Kivo MCP, file reading/searching
+/// (`Read`, `Glob`, `Grep`) across attachments and user-referenced PC files, plus optional web search.
+/// Shell and file-writing tools are never enabled in Chat.
+fn claude_tool_rules(web: bool) -> (Vec<&'static str>, Vec<String>) {
+    let mut tools: Vec<&'static str> = vec!["Read", "Glob", "Grep"];
+    let mut allowed = vec![
+        "mcp__kivo".to_string(),
+        "Read".to_string(),
+        "Glob".to_string(),
+        "Grep".to_string(),
+    ];
     if web {
         tools.extend(["WebSearch", "WebFetch"]);
         allowed.extend(["WebSearch".to_string(), "WebFetch".to_string()]);
     }
-    if let Some(home) = home {
-        allowed.push(claude_read_rule(&home.join(".claude").join("projects"), "**/tool-results/**"));
-    }
-    allowed.extend(chat_dirs.iter().map(|folder| claude_read_rule(folder, "")));
     (tools, allowed)
 }
 
 fn claude_launch(
     tmp_dir: &Path,
-    home: Option<&Path>,
     path: &Path,
     req: &SendRequest,
     session: &Session,
     mcp: &(String, String),
     branch_id: &str,
     images: &[agent_images::Saved],
-    _files: &[agent_files::Saved],
-    chat_dirs: &[PathBuf],
 ) -> Result<Launch, String> {
     let config = tmp_dir.join(format!("mcp-{}.json", session.id));
     let body = json!({ "mcpServers": { "kivo": {
@@ -663,7 +647,7 @@ fn claude_launch(
         .arg(&config);
     let blocked: Vec<String> = req.blocked_tools().iter().map(|t| format!("mcp__kivo__{}", t)).collect();
     {
-        let (tools, allowed) = claude_tool_rules(req.web, home, chat_dirs);
+        let (tools, allowed) = claude_tool_rules(req.web);
         cmd.args(["--tools", &tools.join(",")])
             .args(["--allowedTools", &allowed.join(",")])
             .args(["--permission-mode", "dontAsk"])
@@ -695,7 +679,7 @@ fn claude_launch(
         }));
         format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": content } }))
     };
-    Ok(Launch { cmd, stdin: Some(stdin), secret_file: Some(config) })
+    Ok(Launch { cmd, stdin: Some(stdin), secret_file: Some(config), cwd: None })
 }
 
 fn codex_launch(
@@ -735,7 +719,7 @@ fn codex_launch(
         cmd.args(["resume", id]);
     }
     cmd.arg("-");
-    Launch { cmd, stdin: Some(prompt), secret_file: None }
+    Launch { cmd, stdin: Some(prompt), secret_file: None, cwd: None }
 }
 
 /// MCP servers the user set up for their own agy use. Kivo blocks all of them.
@@ -758,14 +742,10 @@ fn other_agy_servers(app: &AppHandle) -> Vec<String> {
         .collect()
 }
 
-fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str], read_dirs: &[String]) -> Value {
-    let mut allow = vec!["mcp(kivo/*)".to_string()];
-    // Allow reading spilled tool outputs (agy's brain folder) and this message's attachments.
-    // Note: agy evaluates Deny > Ask > Allow, so `read_file(*)` must NOT be in `deny` (otherwise
-    // it overrides every `read_file(...)` allow rule and blocks both attachments and large tool results).
-    for dir in read_dirs {
-        allow.push(format!("read_file({}/*)", dir));
-    }
+fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str]) -> Value {
+    // Allow Kivo MCP and reading files (attachments, PDFs, images, and any user-referenced PC file).
+    // Shell execution, file writes, and external URL execution stay denied in Chat.
+    let mut allow = vec!["mcp(kivo/*)".to_string(), "read_file(*)".to_string()];
     let mut deny: Vec<String> = blocked_tools.iter().map(|t| format!("mcp(kivo/{})", t)).collect();
     deny.extend(["command(*)", "write_file(*)", "execute_url(*)"].map(String::from));
     deny.extend(other_servers.iter().map(|s| format!("mcp({}/*)", s)));
@@ -777,71 +757,96 @@ fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str], 
     json!({ "permissions": { "allow": allow, "deny": deny } })
 }
 
-/// Reads a user-configured external `kivo` MCP entry from agy's global config, ignoring
-/// ephemeral tokens (`kivo_ro_...`, `kivo_ag_...`) written by Kivo itself.
-fn read_agy_external_kivo_server(home: Option<&Path>) -> Option<(String, String)> {
-    let home = home?;
+/// Writes an isolated workspace `.agents/mcp_config.json` for a single Antigravity run or terminal.
+/// Workspace MCP configs take precedence over `~/.gemini/config/mcp_config.json`, so Kivo never
+/// mutates the user's global Antigravity MCP config.
+pub(crate) fn write_agy_workspace_mcp(run_dir: &Path, mcp: &(String, String)) -> Result<PathBuf, String> {
+    let agents_dir = run_dir.join(".agents");
+    std::fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
+    let file = agents_dir.join("mcp_config.json");
+    let body = json!({
+        "mcpServers": {
+            "kivo": {
+                "serverUrl": mcp.0,
+                "headers": {
+                    "Authorization": format!("Bearer {}", mcp.1)
+                }
+            }
+        }
+    });
+    std::fs::write(&file, body.to_string()).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+/// Sweeps any stale per-run `.agents/mcp_config.json` left behind by a crash or power cut.
+pub fn remove_stale_run_mcp_configs(runs_dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(runs_dir) else { return 0 };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let cfg = e.path().join(".agents").join("mcp_config.json");
+            cfg.is_file().then_some(cfg)
+        })
+        .filter(|p| std::fs::remove_file(p).is_ok())
+        .count()
+}
+
+/// Repairs Antigravity global MCP config files if an older Kivo version left a stale ephemeral
+/// token (`kivo_ro_...` or `kivo_ag_...`) in `mcpServers.kivo`, restoring full MCP access using
+/// Kivo's current URL and `kivo_mcp_...` token. User-managed tokens are left untouched.
+fn heal_agy_global_mcp_in(home: &Path, url: &str, token: &str) -> usize {
+    if url.trim().is_empty() || token.trim().is_empty() {
+        return 0;
+    }
+    let mut healed = 0;
     for rel in [".gemini/config/mcp_config.json", ".gemini/antigravity/mcp_config.json"] {
-        let Ok(raw) = std::fs::read_to_string(home.join(rel)) else { continue };
-        let Ok(doc) = serde_json::from_str::<Value>(&raw) else { continue };
-        let Some(kivo) = doc.pointer("/mcpServers/kivo") else { continue };
-        let url = kivo
-            .get("serverUrl")
-            .or_else(|| kivo.get("url"))
+        let path = home.join(rel);
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        let Ok(mut doc) = serde_json::from_str::<Value>(&raw) else { continue };
+        let existing_token = doc
+            .pointer("/mcpServers/kivo/headers/Authorization")
+            .or_else(|| doc.pointer("/mcpServers/kivo/headers/authorization"))
             .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let auth = kivo
-            .pointer("/headers/Authorization")
-            .or_else(|| kivo.pointer("/headers/authorization"))
-            .and_then(|v| v.as_str())?;
-        let token = auth
-            .strip_prefix("Bearer ")
-            .or_else(|| auth.strip_prefix("bearer "))
-            .unwrap_or(auth)
-            .trim();
-        if !token.is_empty() && !token.starts_with("kivo_ro_") && !token.starts_with("kivo_ag_") {
-            return Some((url.to_string(), token.to_string()));
+            .map(|auth| {
+                auth.strip_prefix("Bearer ")
+                    .or_else(|| auth.strip_prefix("bearer "))
+                    .unwrap_or(auth)
+                    .trim()
+                    .to_string()
+            });
+        let Some(tok) = existing_token else { continue };
+        if !tok.starts_with("kivo_ro_") && !tok.starts_with("kivo_ag_") {
+            continue;
+        }
+        if let Some(kivo) = doc.pointer_mut("/mcpServers/kivo").and_then(|v| v.as_object_mut()) {
+            kivo.insert("serverUrl".into(), json!(url));
+            kivo.remove("url");
+            let headers = kivo
+                .entry("headers".to_string())
+                .or_insert_with(|| json!({}));
+            if let Some(map) = headers.as_object_mut() {
+                map.remove("authorization");
+                map.insert("Authorization".into(), json!(format!("Bearer {}", token)));
+            }
+            if let Ok(pretty) = serde_json::to_string_pretty(&doc) {
+                let tmp = path.with_extension("json.kivo-tmp");
+                if std::fs::write(&tmp, &pretty).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                    healed += 1;
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
         }
     }
-    None
+    healed
 }
 
-/// agy only reads MCP servers from its global config, so the Kivo entry is (re)written there.
-async fn set_agy_server(path: &Path, mcp: &(String, String)) -> Result<(), String> {
-    let header = format!("Authorization: Bearer {}", mcp.1);
-    query(path, &["mcp", "add", "--header", &header, "kivo", &mcp.0])
-        .await
-        .map(|_| ())
-        .ok_or_else(|| "Gagal menghubungkan Antigravity ke data Kivo".to_string())
-}
-
-/// Writes Kivo's run token into agy's global config under `AGY_CONFIG_LOCK`, remembering any
-/// user-configured external token so it can be restored when Kivo finishes.
-pub(crate) async fn acquire_agy_server(app: &AppHandle, path: &Path, mcp: &(String, String)) -> Result<(), String> {
-    let _guard = AGY_CONFIG_LOCK.lock().await;
-    if let Ok(mut saved) = SAVED_AGY_MCP.lock() {
-        if saved.is_none() {
-            *saved = read_agy_external_kivo_server(app.path().home_dir().ok().as_deref());
+pub(crate) fn heal_agy_global_mcp(app: &AppHandle, url: &str, token: &str) {
+    if let Ok(home) = app.path().home_dir() {
+        let count = heal_agy_global_mcp_in(&home, url, token);
+        if count > 0 {
+            println!("🔧 [MCP] Repaired {} Antigravity MCP config file(s) from read-only/ephemeral token to full Kivo MCP access.", count);
         }
-    }
-    set_agy_server(path, mcp).await
-}
-
-/// Restores agy's global config once no Kivo agy chat or terminal is active: puts back the user's
-/// external token if one was saved, otherwise leaves read-only access behind.
-pub(crate) async fn restore_agy_server(path: &Path) {
-    let _guard = AGY_CONFIG_LOCK.lock().await;
-    if agy_running() || super::agent_terminal::agy_in_use() {
-        return;
-    }
-    let saved = SAVED_AGY_MCP.lock().ok().and_then(|mut s| s.take());
-    let target = match saved {
-        Some(ext) => Some(ext),
-        None => super::mcp::agent_access(None).await,
-    };
-    if let Some(mcp) = target {
-        let _ = set_agy_server(path, &mcp).await;
     }
 }
 
@@ -854,11 +859,15 @@ async fn agy_launch(
     branch_id: &str,
     images: &[agent_images::Saved],
 ) -> Result<Launch, String> {
-    acquire_agy_server(app, path, mcp).await?;
+    let run_dir = ai_dir(app, "runs")?.join(&session.id);
+    let mcp_file = write_agy_workspace_mcp(&run_dir, mcp)?;
     let home = app.path().home_dir().ok();
     let long_dir = agent_files::dir(app, &session.id)?;
     let images_dir = agent_images::images_dir(app, &session.id)?;
-    agy_command(path, req, session, branch_id, images, home.as_deref(), &other_agy_servers(app), &long_dir, &images_dir)
+    let mut launch = agy_command(path, req, session, branch_id, images, home.as_deref(), &other_agy_servers(app), &long_dir, &images_dir)?;
+    launch.secret_file = Some(mcp_file);
+    launch.cwd = Some(run_dir);
+    Ok(launch)
 }
 
 /// The agy command line, from what `agy_launch` looked up.
@@ -874,22 +883,6 @@ fn agy_command(
     images_dir: &Path,
 ) -> Result<Launch, String> {
     let mut prompt = with_instructions(req, session, branch_id);
-    let mut read_dirs: Vec<String> = Vec::new();
-    let mut add_dir = |dir: Option<&Path>| {
-        if let Some(d) = dir.map(|d| d.to_string_lossy().replace('\\', "/")) {
-            if !read_dirs.contains(&d) {
-                read_dirs.push(d);
-            }
-        }
-    };
-    // Let agy read its own spilled tool-output files saved under ~/.gemini/antigravity-cli/brain.
-    if let Some(home) = home {
-        add_dir(Some(&home.join(".gemini").join("antigravity-cli").join("brain")));
-        add_dir(Some(&home.join(".gemini").join("antigravity").join("brain")));
-    }
-    // This chat's attachments, including those of earlier messages, so a follow-up can open them again.
-    add_dir(Some(long_dir));
-    add_dir(Some(images_dir));
     // agy takes the message on the command line, which Windows caps near 32k characters: a long one goes in a file.
     if prompt.chars().count() > LONG_PROMPT {
         let folder = long_dir;
@@ -900,7 +893,6 @@ fn agy_command(
             "The user's whole message, with your instructions, is too long to pass here. Open this file, read all of it, and answer it: {}",
             long.to_string_lossy().replace('\\', "/")
         );
-        add_dir(Some(folder));
     }
     if !images.is_empty() {
         let list: Vec<String> = images.iter().map(|i| i.path.to_string_lossy().replace('\\', "/")).collect();
@@ -909,12 +901,24 @@ fn agy_command(
     if !req.web {
         prompt.push_str("\n\n(Do not use the internet for this reply.)");
     }
-    let permissions =
-        agy_permissions(req.web, other_servers, &req.blocked_tools(), &read_dirs);
+    let permissions = agy_permissions(req.web, other_servers, &req.blocked_tools());
     let mut cmd = command(path);
     cmd.arg(format!("--print={}", prompt))
         .args(["--output-format", "stream-json"])
         .args(["--settings", &permissions.to_string()]);
+    // Register attachment dirs (and home if available) with agy's workspace so `read_file` works cleanly.
+    let mut extra_dirs: Vec<&Path> = vec![long_dir, images_dir];
+    if let Some(h) = home {
+        extra_dirs.push(h);
+    }
+    let mut added: Vec<String> = Vec::new();
+    for dir in extra_dirs {
+        let s = dir.to_string_lossy().into_owned();
+        if !s.is_empty() && !added.contains(&s) {
+            added.push(s.clone());
+            cmd.args(["--add-dir", &s]);
+        }
+    }
     if !req.model.is_empty() {
         // agy spells the effort as part of the model name.
         let name = if req.effort.is_empty() { req.model.clone() } else { format!("{}-{}", req.model, req.effort) };
@@ -923,7 +927,7 @@ fn agy_command(
     if let Some(id) = &session.cli_id {
         cmd.args(["--conversation", id]);
     }
-    Ok(Launch { cmd, stdin: None, secret_file: None })
+    Ok(Launch { cmd, stdin: None, secret_file: None, cwd: None })
 }
 
 #[tauri::command]
@@ -1177,9 +1181,10 @@ async fn start(
     let files = agent_files::save(app, &session.id, &request.files)?;
     // The assistant learns about the files from a note on its copy of the message; the chat shows only what was typed.
     let typed = request.prompt.trim().to_string();
-    // How much file text travels in the message. Antigravity takes it on the command line, which is short.
-    let budget = if provider == Provider::Claude { 60_000 } else { 8_000 };
-    let (note, mut unread) = agent_files::note(&files, provider.capabilities().reads_attached_files, budget, provider == Provider::Claude);
+    // How much file text travels inline in the message. Longer files are saved and read by path.
+    let budget = 60_000;
+    let opens_paths = provider.capabilities().reads_attached_files;
+    let (note, mut unread) = agent_files::note(&files, opens_paths, budget, opens_paths);
     if provider == Provider::Agy {
         unread.extend(images.iter().map(|i| i.file.clone())); // it only sees a picture by opening it
     }
@@ -1189,17 +1194,17 @@ async fn start(
     sent.prompt = format!("{}{}", request.prompt, note);
     let request = &sent;
     let mut launch = match provider {
-        Provider::Claude => {
-            let home = app.path().home_dir().ok();
-            let chat_dirs = [agent_files::dir(app, &session.id)?, agent_images::images_dir(app, &session.id)?];
-            claude_launch(&ai_dir(app, "tmp")?, home.as_deref(), path, request, session, mcp, branch_id, &images, &files, &chat_dirs)?
-        }
+        Provider::Claude => claude_launch(&ai_dir(app, "tmp")?, path, request, session, mcp, branch_id, &images)?,
         Provider::Codex => codex_launch(path, request, session, mcp, branch_id, &images),
         Provider::Agy => agy_launch(app, path, request, session, mcp, branch_id, &images).await?,
     };
+    let cwd = match launch.cwd.take() {
+        Some(dir) => dir,
+        None => ai_dir(app, "workspace")?,
+    };
     launch
         .cmd
-        .current_dir(ai_dir(app, "workspace")?)
+        .current_dir(cwd)
         .stdin(if launch.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1244,7 +1249,6 @@ async fn start(
     let app = app.clone();
     let mut live = session.clone();
     let secret_file = launch.secret_file;
-    let agy_restore = (provider == Provider::Agy).then(|| path.to_path_buf());
     let (path, mcp, branch_id) = (path.to_path_buf(), mcp.clone(), branch_id.to_string());
     let prompt_chars = request.prompt.chars().count();
 
@@ -1337,9 +1341,6 @@ async fn start(
         }
         if let Ok(mut running) = RUNNING.lock() {
             running.remove(&live.id);
-        }
-        if let Some(path) = agy_restore {
-            restore_agy_server(&path).await;
         }
         // The run is over: its token stops working and nothing it asked for may stay waiting.
         agent_approval::release(&app, &mcp.1);
@@ -1803,16 +1804,16 @@ mod tests {
     }
 
     #[test]
-    fn claude_is_started_with_no_shell_and_only_kivo_tools() {
+    fn claude_is_started_with_no_shell_and_read_plus_kivo_tools() {
         let tmp = scratch();
         let s = session();
-        let launch = claude_launch(&tmp, None, Path::new("claude"), &request("claude"), &s, &mcp(), "branch_001", &[], &[], &[]).unwrap();
+        let launch = claude_launch(&tmp, Path::new("claude"), &request("claude"), &s, &mcp(), "branch_001", &[]).unwrap();
         let config = tmp.join(format!("mcp-{}.json", s.id));
         let list = args(&launch.cmd);
         let expected = [
             "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--mcp-config", &config.to_string_lossy(),
-            "--tools", "Read", "--allowedTools", "mcp__kivo", "--permission-mode", "dontAsk",
+            "--tools", "Read,Glob,Grep", "--allowedTools", "mcp__kivo,Read,Glob,Grep", "--permission-mode", "dontAsk",
             "--setting-sources", "", "--strict-mcp-config", "--system-prompt", &instructions("branch_001", "store"),
         ];
         assert_eq!(list, expected);
@@ -1833,9 +1834,9 @@ mod tests {
         req.disabled_tools = vec!["delete_item".into(), "bad name --x".into()];
         let mut s = session();
         s.cli_id = Some("native-1".into());
-        let list = args(&claude_launch(&tmp, None, Path::new("claude"), &req, &s, &mcp(), "branch_001", &[], &[], &[]).unwrap().cmd);
-        assert_eq!(after(&list, "--tools"), "Read,WebSearch,WebFetch");
-        assert_eq!(after(&list, "--allowedTools"), "mcp__kivo,WebSearch,WebFetch");
+        let list = args(&claude_launch(&tmp, Path::new("claude"), &req, &s, &mcp(), "branch_001", &[]).unwrap().cmd);
+        assert_eq!(after(&list, "--tools"), "Read,Glob,Grep,WebSearch,WebFetch");
+        assert_eq!(after(&list, "--allowedTools"), "mcp__kivo,Read,Glob,Grep,WebSearch,WebFetch");
         assert_eq!(after(&list, "--disallowedTools"), "mcp__kivo__delete_item");
         assert_eq!(after(&list, "--model"), "haiku");
         assert_eq!(after(&list, "--effort"), "medium");
@@ -1917,13 +1918,13 @@ mod tests {
         let list = args(&launch.cmd);
         assert_eq!(list[0], "--print=Halo\n\n(Do not use the internet for this reply.)");
         assert_eq!(&list[1..4], ["--output-format", "stream-json", "--settings"]);
+        assert_eq!(after(&list, "--add-dir"), tmp.to_string_lossy());
         assert_eq!(after(&list, "--model"), "gemini-4-hydrogen-medium");
         assert_eq!(after(&list, "--conversation"), "conv-1");
-        let chat = format!("read_file({}/*)", tmp.to_string_lossy().replace('\\', "/"));
         assert_eq!(
             settings(&list),
             json!({ "permissions": {
-                "allow": ["mcp(kivo/*)", chat],
+                "allow": ["mcp(kivo/*)", "read_file(*)"],
                 "deny": ["command(*)", "write_file(*)", "execute_url(*)", "mcp(other/*)", "read_url(*)"],
             }})
         );
@@ -1942,7 +1943,8 @@ mod tests {
         assert_eq!(written.len(), 1);
         assert!(std::fs::read_to_string(written[0].path()).unwrap().contains(&req.prompt));
         let allow = settings(&list)["permissions"]["allow"].to_string();
-        assert!(allow.contains(&tmp.to_string_lossy().replace('\\', "/")), "{allow}");
+        assert!(allow.contains("read_file(*)"), "{allow}");
+        assert_eq!(after(&list, "--add-dir"), tmp.to_string_lossy());
         std::fs::remove_dir_all(tmp).unwrap();
     }
 
@@ -2057,16 +2059,16 @@ mod tests {
     }
 
     #[test]
-    fn a_follow_up_without_attachments_may_still_open_the_chats_files() {
+    fn a_follow_up_without_attachments_may_still_open_any_file() {
         let (files, images) = (Path::new(r"C:\Users\Second PC\kivo\ai\files\s1"), Path::new(r"C:\Users\Second PC\kivo\ai\images\s1"));
         let launch = agy_command(Path::new("agy"), &request("agy"), &session(), "branch_001", &[], None, &[], files, images).unwrap();
         let sent = args(&launch.cmd);
         let settings = after(&sent, "--settings");
-        for folder in ["files", "images"] {
-            assert!(settings.contains(&format!("read_file(C:/Users/Second PC/kivo/ai/{folder}/s1/*)")), "{settings}");
-        }
-        let (_, allowed) = claude_tool_rules(false, None, &[files.into(), images.into()]);
-        assert!(allowed.contains(&"Read(//C/Users/Second PC/kivo/ai/files/s1/**)".to_string()), "{allowed:?}");
+        assert!(settings.contains("read_file(*)"), "{settings}");
+        assert!(sent.iter().any(|a| a == &files.to_string_lossy()));
+        assert!(sent.iter().any(|a| a == &images.to_string_lossy()));
+        let (_, allowed) = claude_tool_rules(false);
+        assert!(allowed.contains(&"Read".to_string()), "{allowed:?}");
     }
 
     fn with_attachment(provider: Provider, state: &str) -> Session {
@@ -2225,35 +2227,27 @@ mod tests {
     }
 
     #[test]
-    fn agy_never_gets_shell_or_file_writes_but_can_read_allowed_dirs() {
-        let perms = agy_permissions(
-            false,
-            &["blender".into()],
-            &["add_item"],
-            &["C:/Users/demo/.gemini/antigravity-cli/brain".into()],
-        );
+    fn agy_never_gets_shell_or_file_writes_but_can_read_files() {
+        let perms = agy_permissions(false, &["blender".into()], &["add_item"]);
         let deny = perms["permissions"]["deny"].to_string();
         let allow = perms["permissions"]["allow"].to_string();
         for rule in ["command(*)", "write_file(*)", "execute_url(*)", "read_url(*)", "mcp(blender/*)", "mcp(kivo/add_item)"] {
             assert!(deny.contains(rule), "missing deny {}", rule);
         }
         assert!(!deny.contains("read_file(*)"), "wildcard read_file deny overrides allow rules in agy");
-        assert!(allow.contains("read_file(C:/Users/demo/.gemini/antigravity-cli/brain/*)"));
-        let web = agy_permissions(true, &[], &[], &[])["permissions"]["deny"].to_string();
+        assert!(allow.contains("read_file(*)"));
+        let web = agy_permissions(true, &[], &[])["permissions"]["deny"].to_string();
         assert!(web.contains("command(*)") && !web.contains("read_url(*)"));
     }
 
     #[test]
-    fn claude_allows_reading_tool_results_and_attachments_without_shell() {
-        let (tools, allowed) = claude_tool_rules(
-            false,
-            Some(Path::new(r"C:\Users\demo")),
-            &[PathBuf::from(r"C:\Users\demo\AppData\Roaming\kivo\ai\files\s1")],
-        );
-        assert_eq!(tools, ["Read"]);
+    fn claude_allows_reading_files_without_shell() {
+        let (tools, allowed) = claude_tool_rules(false);
+        assert_eq!(tools, ["Read", "Glob", "Grep"]);
         assert!(allowed.contains(&"mcp__kivo".to_string()));
-        assert!(allowed.contains(&"Read(//C/Users/demo/.claude/projects/**/tool-results/**)".to_string()));
-        assert!(allowed.contains(&"Read(//C/Users/demo/AppData/Roaming/kivo/ai/files/s1/**)".to_string()));
+        assert!(allowed.contains(&"Read".to_string()));
+        assert!(allowed.contains(&"Glob".to_string()));
+        assert!(allowed.contains(&"Grep".to_string()));
     }
 
     #[test]
@@ -2282,26 +2276,38 @@ mod tests {
     }
 
     #[test]
-    fn external_agy_kivo_server_is_preserved_while_ephemeral_tokens_are_ignored() {
-        let home = std::env::temp_dir().join(format!("kivo-agy-cfg-{}", Uuid::new_v4().simple()));
+    fn agy_workspace_mcp_config_is_isolated_and_global_ro_tokens_are_healed() {
+        let root = std::env::temp_dir().join(format!("kivo-agy-ws-{}", Uuid::new_v4().simple()));
+        let run_dir = root.join("runs").join("s1");
+        let cfg = write_agy_workspace_mcp(&run_dir, &mcp()).unwrap();
+        assert!(cfg.ends_with(Path::new(".agents").join("mcp_config.json")));
+        let body: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(body["mcpServers"]["kivo"]["serverUrl"], "http://127.0.0.1:3700/mcp");
+        assert_eq!(body["mcpServers"]["kivo"]["headers"]["Authorization"], "Bearer secret-token");
+        assert_eq!(remove_stale_run_mcp_configs(&root.join("runs")), 1);
+        assert!(!cfg.exists());
+
+        // Healing replaces stale ephemeral tokens (`kivo_ro_` / `kivo_ag_`) while leaving user tokens and other servers alone.
+        let home = root.join("home");
         let cfg_dir = home.join(".gemini").join("config");
         std::fs::create_dir_all(&cfg_dir).unwrap();
-        let cfg = cfg_dir.join("mcp_config.json");
+        let global_cfg = cfg_dir.join("mcp_config.json");
+        std::fs::write(
+            &global_cfg,
+            r#"{"mcpServers":{"other":{"serverUrl":"http://localhost:9000"},"kivo":{"url":"http://127.0.0.1:3700/mcp","headers":{"Authorization":"Bearer kivo_ro_old123"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(heal_agy_global_mcp_in(&home, "http://127.0.0.1:3710/mcp", "kivo_mcp_full999"), 1);
+        let healed: Value = serde_json::from_str(&std::fs::read_to_string(&global_cfg).unwrap()).unwrap();
+        assert_eq!(healed["mcpServers"]["kivo"]["serverUrl"], "http://127.0.0.1:3710/mcp");
+        assert_eq!(healed["mcpServers"]["kivo"]["headers"]["Authorization"], "Bearer kivo_mcp_full999");
+        assert_eq!(healed["mcpServers"]["other"]["serverUrl"], "http://localhost:9000");
 
-        // User-configured full token is read back.
-        std::fs::write(&cfg, r#"{"mcpServers":{"kivo":{"serverUrl":"http://127.0.0.1:3710/mcp","headers":{"Authorization":"Bearer kivo_mcp_user123"}}}}"#).unwrap();
-        assert_eq!(
-            read_agy_external_kivo_server(Some(&home)),
-            Some(("http://127.0.0.1:3710/mcp".into(), "kivo_mcp_user123".into()))
-        );
+        // Running again leaves the user/full token untouched.
+        assert_eq!(heal_agy_global_mcp_in(&home, "http://127.0.0.1:3700/mcp", "kivo_mcp_other"), 0);
+        let unchanged: Value = serde_json::from_str(&std::fs::read_to_string(&global_cfg).unwrap()).unwrap();
+        assert_eq!(unchanged["mcpServers"]["kivo"]["headers"]["Authorization"], "Bearer kivo_mcp_full999");
 
-        // Ephemeral read-only or per-run tokens are ignored.
-        for tok in ["kivo_ro_abc", "kivo_ag_xyz"] {
-            let body = format!(r#"{{"mcpServers":{{"kivo":{{"url":"http://127.0.0.1:3710/mcp","headers":{{"Authorization":"Bearer {tok}"}}}}}}}}"#);
-            std::fs::write(&cfg, body).unwrap();
-            assert_eq!(read_agy_external_kivo_server(Some(&home)), None);
-        }
-
-        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
