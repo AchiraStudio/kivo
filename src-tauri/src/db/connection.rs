@@ -322,6 +322,7 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
         (include_str!("./migrations/061_member_health.sql"), 61),
         (include_str!("./migrations/062_mcp_query_indexes.sql"), 62),
         (include_str!("./migrations/063_item_price_tiers_updated_by.sql"), 63),
+        (include_str!("./migrations/064_stock_opname_fix.sql"), 64),
     ];
 
     for (sql, version) in migrations {
@@ -370,6 +371,9 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
         println!("✅ Migration {} applied.", version);
     }
 
+    // Databases created before 019 still carry the old stock_opname_lines columns.
+    repair_stock_opname_lines(&mut conn).await?;
+
     // Always guarantee essential system accounts exist
     let _ = sqlx::query(
         "INSERT OR IGNORE INTO accounts (id, code, name, type, parent_id, normal_balance, is_system, is_active) VALUES
@@ -400,6 +404,88 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     println!("✅ All migrations up to date.");
+    Ok(())
+}
+
+/// Rebuilds `stock_opname_lines` when it still has the schema from migration 003 (system_qty / counted_qty /
+/// difference, foreign key to the unused `stock_opname` table). Migration 019 could not replace it because it
+/// uses CREATE TABLE IF NOT EXISTS, so saving a stock opname failed with "no column named expected_qty".
+/// Safe to run on every start: it does nothing once the table has `expected_qty`.
+pub(crate) async fn repair_stock_opname_lines(conn: &mut sqlx::SqliteConnection) -> Result<(), String> {
+    let has_expected: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM pragma_table_info('stock_opname_lines') WHERE name = 'expected_qty'")
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+    if has_expected.is_some() {
+        return Ok(());
+    }
+    let has_old: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM pragma_table_info('stock_opname_lines') WHERE name = 'system_qty'")
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    let mut statements: Vec<&str> = vec![
+        "DROP TABLE IF EXISTS stock_opname_lines_new",
+        "CREATE TABLE stock_opname_lines_new (
+            id TEXT PRIMARY KEY,
+            opname_id TEXT NOT NULL REFERENCES stock_opnames(id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES items(id),
+            unit_id TEXT NOT NULL REFERENCES item_units(id),
+            expected_qty REAL NOT NULL,
+            actual_qty REAL NOT NULL,
+            diff_qty REAL NOT NULL,
+            hpp_value REAL NOT NULL DEFAULT 0,
+            notes TEXT,
+            deleted_at TEXT,
+            updated_at TEXT,
+            updated_by TEXT DEFAULT 'user'
+        )",
+    ];
+    if has_old.is_some() {
+        // Keep rows that belong to a session in the table the app actually uses.
+        statements.push(
+            "INSERT OR IGNORE INTO stock_opname_lines_new (id, opname_id, item_id, unit_id, expected_qty, actual_qty, diff_qty, notes)
+             SELECT id, opname_id, item_id, unit_id, system_qty, counted_qty, difference, notes
+             FROM stock_opname_lines WHERE opname_id IN (SELECT id FROM stock_opnames)",
+        );
+    }
+    statements.extend([
+        "DROP TABLE stock_opname_lines",
+        "ALTER TABLE stock_opname_lines_new RENAME TO stock_opname_lines",
+        "CREATE INDEX IF NOT EXISTS idx_stock_opname_lines_opname ON stock_opname_lines(opname_id)",
+        "CREATE TRIGGER IF NOT EXISTS trg_stock_opname_lines_insert
+         AFTER INSERT ON stock_opname_lines
+         WHEN (NEW.updated_by != 'system_sync' OR NEW.updated_by IS NULL)
+         BEGIN
+             INSERT INTO sync_queue (id, table_name, record_id, operation, payload, branch_id)
+             VALUES (lower(hex(randomblob(16))), 'stock_opname_lines', NEW.id, 'insert', json_object('id', NEW.id, 'opname_id', NEW.opname_id, 'item_id', NEW.item_id, 'unit_id', NEW.unit_id, 'expected_qty', NEW.expected_qty, 'actual_qty', NEW.actual_qty, 'diff_qty', NEW.diff_qty, 'hpp_value', NEW.hpp_value, 'notes', NEW.notes, 'deleted_at', NEW.deleted_at, 'updated_at', NEW.updated_at, 'updated_by', NEW.updated_by), 'global');
+         END",
+        "CREATE TRIGGER IF NOT EXISTS trg_stock_opname_lines_update
+         AFTER UPDATE ON stock_opname_lines
+         WHEN (NEW.updated_by != 'system_sync' OR NEW.updated_by IS NULL)
+         BEGIN
+             INSERT INTO sync_queue (id, table_name, record_id, operation, payload, branch_id)
+             VALUES (lower(hex(randomblob(16))), 'stock_opname_lines', NEW.id, 'update', json_object('id', NEW.id, 'opname_id', NEW.opname_id, 'item_id', NEW.item_id, 'unit_id', NEW.unit_id, 'expected_qty', NEW.expected_qty, 'actual_qty', NEW.actual_qty, 'diff_qty', NEW.diff_qty, 'hpp_value', NEW.hpp_value, 'notes', NEW.notes, 'deleted_at', NEW.deleted_at, 'updated_at', NEW.updated_at, 'updated_by', NEW.updated_by), 'global');
+         END",
+        "CREATE TRIGGER IF NOT EXISTS trg_stock_opname_lines_delete
+         AFTER DELETE ON stock_opname_lines
+         BEGIN
+             INSERT INTO sync_queue (id, table_name, record_id, operation, payload, branch_id)
+             VALUES (lower(hex(randomblob(16))), 'stock_opname_lines', OLD.id, 'delete', json_object('id', OLD.id, 'deleted_at', datetime('now')), 'global');
+         END",
+    ]);
+
+    sqlx::query("BEGIN").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+    for stmt in statements {
+        if let Err(e) = sqlx::query(stmt).execute(&mut *conn).await {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+            return Err(format!("Could not repair stock_opname_lines: {} (statement: {})", e, stmt));
+        }
+    }
+    sqlx::query("COMMIT").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+    println!("✅ stock_opname_lines rebuilt with the stock opname columns.");
     Ok(())
 }
 
@@ -895,5 +981,45 @@ mod tests {
             .await
             .unwrap();
         assert!(marker.is_some(), "fresh installs are marked so later starts never shift data");
+    }
+    #[tokio::test]
+    async fn stock_opname_lines_accept_expected_qty_after_migrations() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        super::run_migrations(&pool).await.unwrap();
+        // run_migrations leaves foreign keys ON, like the app: the lines must reference stock_opnames.
+        sqlx::query("INSERT OR IGNORE INTO branches (id, name) VALUES ('b1', 'Main')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO items (id, sku, name) VALUES ('i1', 'S1', 'Item')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO item_units (id, item_id, unit_name, conversion, is_base) VALUES ('u1', 'i1', 'PCS', 1, 1)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO stock_opnames (id, branch_id, status) VALUES ('o1', 'b1', 'draft')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO stock_opname_lines (id, opname_id, item_id, unit_id, expected_qty, actual_qty, diff_qty, hpp_value, notes) VALUES ('l1', 'o1', 'i1', 'u1', 1, 0, -1, 0, 'hilang')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE stock_opnames SET status = 'completed', completed_at = datetime('now') WHERE id = 'o1'").execute(&pool).await.unwrap();
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue WHERE table_name IN ('stock_opnames','stock_opname_lines')")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(queued, 3);
+    }
+
+    #[tokio::test]
+    async fn an_old_stock_opname_lines_table_is_rebuilt_and_keeps_its_rows() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        for ddl in [
+            "CREATE TABLE stock_opnames (id TEXT PRIMARY KEY)",
+            "CREATE TABLE stock_opname_lines (id TEXT PRIMARY KEY, opname_id TEXT NOT NULL, item_id TEXT NOT NULL, unit_id TEXT NOT NULL, system_qty REAL NOT NULL, counted_qty REAL NOT NULL, difference REAL NOT NULL, notes TEXT)",
+            "CREATE TABLE sync_queue (id TEXT PRIMARY KEY, table_name TEXT, record_id TEXT, operation TEXT, payload TEXT, branch_id TEXT)",
+            "INSERT INTO stock_opnames (id) VALUES ('o1')",
+            "INSERT INTO stock_opname_lines VALUES ('keep', 'o1', 'i1', 'u1', 5, 3, -2, 'n')",
+            "INSERT INTO stock_opname_lines VALUES ('orphan', 'gone', 'i1', 'u1', 5, 3, -2, 'n')",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        // Migrations run with foreign keys off; the scaffold above has no items/units tables.
+        sqlx::query("PRAGMA foreign_keys=OFF").execute(&mut *conn).await.unwrap();
+        super::repair_stock_opname_lines(&mut conn).await.unwrap();
+        super::repair_stock_opname_lines(&mut conn).await.unwrap(); // idempotent
+        drop(conn);
+        let rows: Vec<(String, f64, f64, f64)> = sqlx::query_as("SELECT id, expected_qty, actual_qty, diff_qty FROM stock_opname_lines")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(rows, vec![("keep".to_string(), 5.0, 3.0, -2.0)]);
     }
 }

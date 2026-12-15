@@ -1070,7 +1070,7 @@ pub async fn trigger_sync_pull(
         "promos", "promo_bogo_rules", "promo_tiers", "promo_bundle_items",
         "accounts", "journal_entries", "journal_lines",
         "sales", "sale_lines", "sale_payments", "sale_returns", "sale_return_lines",
-        "stock_opname", "stock_opname_lines",
+        "stock_opnames", "stock_opname_lines",
         "stock_ledger", "items", "item_units", "item_prices", "item_price_tiers", "categories", "brands"
     ];
 
@@ -2194,6 +2194,30 @@ pub async fn apply_cloud_sync(pool: &SqlitePool, table_name: &str, payload: &ser
             .bind(notes)
             .bind(created_at)
             .bind(finalized_at)
+            .bind(deleted_at)
+            .bind(updated_at)
+            .execute(pool).await.map_err(|e| e.to_string())?;
+        }
+        "stock_opnames" => {
+            let id = payload.get("id").and_then(|v| v.as_str());
+            let branch_id = payload.get("branch_id").and_then(|v| v.as_str());
+            let status = payload.get("status").and_then(|v| v.as_str());
+            let notes = payload.get("notes").and_then(|v| v.as_str());
+            let created_at = payload.get("created_at").and_then(|v| v.as_str());
+            let completed_at = payload.get("completed_at").and_then(|v| v.as_str());
+            let deleted_at = payload.get("deleted_at").and_then(|v| v.as_str());
+            let updated_at = payload.get("updated_at").and_then(|v| v.as_str());
+            let _ = sqlx::query(
+                "INSERT INTO stock_opnames (id, branch_id, status, notes, created_by, created_at, completed_at, deleted_at, updated_at, updated_by)
+                 VALUES (?, ?, ?, ?, NULL, COALESCE(?, datetime('now')), ?, ?, ?, 'system_sync')
+                 ON CONFLICT(id) DO UPDATE SET branch_id=excluded.branch_id, status=excluded.status, notes=excluded.notes, completed_at=excluded.completed_at, deleted_at=excluded.deleted_at, updated_at=excluded.updated_at, updated_by=excluded.updated_by"
+            )
+            .bind(id)
+            .bind(branch_id)
+            .bind(status)
+            .bind(notes)
+            .bind(created_at)
+            .bind(completed_at)
             .bind(deleted_at)
             .bind(updated_at)
             .execute(pool).await.map_err(|e| e.to_string())?;
