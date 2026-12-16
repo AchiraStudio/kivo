@@ -306,7 +306,7 @@ pub async fn create_sale(
                 } else {
                     let new_uid = Uuid::new_v4().to_string();
                     let _ = sqlx::query(
-                        "INSERT INTO item_units (id, item_id, name, conversion, is_base) VALUES (?, ?, 'PCS', 1.0, 1)"
+                        "INSERT INTO item_units (id, item_id, unit_name, conversion, is_base) VALUES (?, ?, 'PCS', 1.0, 1)"
                     )
                     .bind(&new_uid)
                     .bind(&line.item_id)

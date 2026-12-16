@@ -242,26 +242,7 @@ pub async fn import_items_excel(
             } else {
                 satuan.trim().to_uppercase()
             };
-            let unit_res = sqlx::query(
-                "SELECT id FROM item_units WHERE item_id = ? AND unit_name = ?"
-            ).bind(&item_id).bind(&unit_name)
-            .fetch_optional(&state.db_pool).await.unwrap_or(None);
-
-            let unit_id = if let Some(r) = unit_res {
-                let _ = sqlx::query(
-                    "UPDATE item_units SET conversion = ? WHERE id = ?"
-                ).bind(konversi).bind(r.get::<String, _>("id"))
-                .execute(&state.db_pool).await;
-                r.get::<String, _>("id")
-            } else {
-                let new_unit_id = Uuid::new_v4().to_string();
-                let is_base = if konversi == 1.0 { 1 } else { 0 };
-                let _ = sqlx::query(
-                    "INSERT INTO item_units (id, item_id, unit_name, conversion, is_base) VALUES (?, ?, ?, ?, ?)"
-                ).bind(&new_unit_id).bind(&item_id).bind(&unit_name).bind(konversi).bind(is_base)
-                .execute(&state.db_pool).await;
-                new_unit_id
-            };
+            let unit_id = upsert_import_unit(&state.db_pool, &item_id, &unit_name, konversi).await;
 
             // 5. Update HPP in ledger
             if harga_pokok > 0.0 {
@@ -356,7 +337,7 @@ pub async fn export_items_excel(
         FROM items i
         LEFT JOIN categories c ON i.category_id = c.id
         LEFT JOIN brands b ON i.brand_id = b.id
-        LEFT JOIN item_units u ON u.item_id = i.id AND u.is_base = 1
+        LEFT JOIN item_units u ON u.id = (SELECT id FROM item_units WHERE item_id = i.id AND is_base = 1 AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1)
         ORDER BY i.name ASC"
     )
     .fetch_all(&state.db_pool)
@@ -661,7 +642,7 @@ pub async fn export_receive_template(
             c.name as category_name,
             b.name as brand_name
         FROM items i
-        LEFT JOIN item_units u ON u.item_id = i.id AND u.is_base = 1
+        LEFT JOIN item_units u ON u.id = (SELECT id FROM item_units WHERE item_id = i.id AND is_base = 1 AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1)
         LEFT JOIN categories c ON i.category_id = c.id
         LEFT JOIN brands b ON i.brand_id = b.id
         WHERE i.is_active = 1
@@ -851,7 +832,7 @@ pub async fn parse_receive_excel(
             u.unit_name,
             i.cost_price
         FROM items i
-        LEFT JOIN item_units u ON u.item_id = i.id AND u.is_base = 1"
+        LEFT JOIN item_units u ON u.id = (SELECT id FROM item_units WHERE item_id = i.id AND is_base = 1 AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1)"
     )
     .fetch_all(&state.db_pool)
     .await
@@ -938,6 +919,32 @@ pub async fn parse_receive_excel(
 
 /// Replaces an item's quantity prices with the ones in an imported row. A row without any (a stock
 /// or price-list update) leaves the saved quantity prices alone.
+/// The unit an imported row refers to, created only if the item has none that fits.
+/// Names match regardless of case ("Pcs" is "PCS"), and a row with conversion 1 reuses the item's
+/// base unit instead of adding a second one.
+async fn upsert_import_unit(pool: &sqlx::SqlitePool, item_id: &str, unit_name: &str, conversion: f64) -> String {
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM item_units WHERE item_id = ?1 AND deleted_at IS NULL
+           AND (unit_name = ?2 COLLATE NOCASE OR (?3 = 1.0 AND is_base = 1))
+         ORDER BY unit_name = ?2 COLLATE NOCASE DESC, is_base DESC, created_at, id LIMIT 1",
+    )
+    .bind(item_id).bind(unit_name).bind(conversion)
+    .fetch_optional(pool).await.unwrap_or(None);
+
+    if let Some(id) = existing {
+        let _ = sqlx::query("UPDATE item_units SET conversion = ? WHERE id = ?")
+            .bind(conversion).bind(&id)
+            .execute(pool).await;
+        return id;
+    }
+    let id = Uuid::new_v4().to_string();
+    let is_base = if conversion == 1.0 { 1 } else { 0 };
+    let _ = sqlx::query("INSERT INTO item_units (id, item_id, unit_name, conversion, is_base) VALUES (?, ?, ?, ?, ?)")
+        .bind(&id).bind(item_id).bind(unit_name).bind(conversion).bind(is_base)
+        .execute(pool).await;
+    id
+}
+
 async fn replace_price_tiers(pool: &sqlx::SqlitePool, item_id: &str, unit_id: &str, row: &[(f64, f64)]) {
     let tiers: Vec<&(f64, f64)> = row.iter().filter(|(qty, price)| *qty > 0.0 && *price > 0.0).collect();
     if tiers.is_empty() {
@@ -959,6 +966,23 @@ async fn replace_price_tiers(pool: &sqlx::SqlitePool, item_id: &str, unit_id: &s
         .bind(price)
         .execute(pool)
         .await;
+    }
+}
+
+#[cfg(test)]
+mod unit_import_tests {
+    use super::upsert_import_unit;
+
+    #[tokio::test]
+    async fn importing_reuses_the_base_unit_whatever_its_case_or_name() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        crate::db::connection::run_migrations(&pool).await.unwrap();
+        sqlx::query("INSERT INTO items (id, sku, name) VALUES ('a', 'A', 'Barang A')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO item_units (id, item_id, unit_name, conversion, is_base) VALUES ('u', 'a', 'Pcs', 1, 1)").execute(&pool).await.unwrap();
+
+        assert_eq!(upsert_import_unit(&pool, "a", "PCS", 1.0).await, "u");
+        assert_eq!(upsert_import_unit(&pool, "a", "BUAH", 1.0).await, "u");
+        assert_ne!(upsert_import_unit(&pool, "a", "BOX", 10.0).await, "u");
     }
 }
 

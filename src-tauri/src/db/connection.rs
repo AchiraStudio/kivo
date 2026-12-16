@@ -374,6 +374,11 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
     // Databases created before 019 still carry the old stock_opname_lines columns.
     repair_stock_opname_lines(&mut conn).await?;
 
+    // Never fatal: the app still works with the duplicates, only the export shows them.
+    if let Err(e) = merge_duplicate_units(&mut conn).await {
+        eprintln!("⚠️ Could not merge duplicate units: {}", e);
+    }
+
     // Always guarantee essential system accounts exist
     let _ = sqlx::query(
         "INSERT OR IGNORE INTO accounts (id, code, name, type, parent_id, normal_balance, is_system, is_active) VALUES
@@ -404,6 +409,59 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     println!("✅ All migrations up to date.");
+    Ok(())
+}
+
+/// Merges units of one item that differ only in letter case ("Pcs" and "PCS", same conversion), which
+/// Excel import used to create. The oldest unit stays, since history points at it; the newer unit's
+/// prices win, since they came from the later import. Runs on every start, because another device can
+/// sync a duplicate back in.
+pub(crate) async fn merge_duplicate_units(conn: &mut sqlx::SqliteConnection) -> Result<(), String> {
+    use sqlx::Connection;
+    let err = |e: sqlx::Error| e.to_string();
+
+    // (keeper, duplicate), oldest duplicate first so the newest price is applied last.
+    let pairs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT keep_id, id FROM (
+             SELECT id, created_at, FIRST_VALUE(id) OVER (
+                 PARTITION BY item_id, lower(trim(unit_name)), conversion
+                 ORDER BY is_base DESC, created_at, id) AS keep_id
+             FROM item_units WHERE deleted_at IS NULL)
+         WHERE id <> keep_id ORDER BY created_at, id",
+    )
+    .fetch_all(&mut *conn).await.map_err(err)?;
+    if pairs.is_empty() {
+        return Ok(());
+    }
+
+    // Every column that points at a unit, and whether its table records who changed a row.
+    let references: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT m.name, p.name, EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'updated_by')
+         FROM sqlite_master m, pragma_table_info(m.name) p
+         WHERE m.type = 'table' AND p.name IN ('unit_id', 'free_item_unit_id')",
+    )
+    .fetch_all(&mut *conn).await.map_err(err)?;
+
+    let mut tx = conn.begin().await.map_err(err)?;
+    for (keep, dupe) in &pairs {
+        // One price per unit and tier: move the price onto the keeper's row where it has one.
+        for sql in [
+            "UPDATE item_prices SET updated_by = 'user', price = (SELECT d.price FROM item_prices d WHERE d.unit_id = ?2 AND d.customer_tier = item_prices.customer_tier)
+             WHERE unit_id = ?1 AND customer_tier IN (SELECT customer_tier FROM item_prices WHERE unit_id = ?2)",
+            "DELETE FROM item_prices WHERE unit_id = ?2 AND customer_tier IN (SELECT customer_tier FROM item_prices WHERE unit_id = ?1)",
+        ] {
+            sqlx::query(sql).bind(keep).bind(dupe).execute(&mut *tx).await.map_err(err)?;
+        }
+        for (table, column, has_updated_by) in &references {
+            // 'user' so the sync triggers send the change, also for rows that came from the cloud.
+            let mark = if *has_updated_by { ", updated_by = 'user'" } else { "" };
+            sqlx::query(&format!("UPDATE \"{table}\" SET \"{column}\" = ?1{mark} WHERE \"{column}\" = ?2"))
+                .bind(keep).bind(dupe).execute(&mut *tx).await.map_err(err)?;
+        }
+        sqlx::query("DELETE FROM item_units WHERE id = ?").bind(dupe).execute(&mut *tx).await.map_err(err)?;
+    }
+    tx.commit().await.map_err(err)?;
+    println!("✅ Merged {} duplicate unit(s).", pairs.len());
     Ok(())
 }
 
@@ -982,6 +1040,31 @@ mod tests {
             .unwrap();
         assert!(marker.is_some(), "fresh installs are marked so later starts never shift data");
     }
+    #[tokio::test]
+    async fn units_differing_only_in_case_are_merged_with_their_history_and_newest_price() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        super::run_migrations(&pool).await.unwrap();
+        for sql in [
+            "INSERT INTO items (id, sku, name) VALUES ('i', 'S', 'Item')",
+            "INSERT INTO item_units (id, item_id, unit_name, conversion, is_base, created_at) VALUES ('old', 'i', 'Pcs', 1, 1, '2026-01-01'), ('new', 'i', 'PCS', 1, 1, '2026-01-02'), ('box', 'i', 'Box', 10, 0, '2026-01-01')",
+            "INSERT INTO item_prices (id, item_id, unit_id, customer_tier, price) VALUES ('p1', 'i', 'old', 'regular', 100), ('p2', 'i', 'new', 'regular', 150), ('p3', 'i', 'new', 'member', 140)",
+            "INSERT INTO item_price_tiers (id, item_id, unit_id, tier_level, max_qty, price) VALUES ('t', 'i', 'new', 1, 5, 150)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        super::merge_duplicate_units(&mut conn).await.unwrap();
+        super::merge_duplicate_units(&mut conn).await.unwrap(); // idempotent
+        drop(conn);
+
+        let units: Vec<String> = sqlx::query_scalar("SELECT id FROM item_units ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert_eq!(units, ["box", "old"]);
+        let prices: Vec<(String, String, f64)> = sqlx::query_as("SELECT unit_id, customer_tier, price FROM item_prices ORDER BY customer_tier").fetch_all(&pool).await.unwrap();
+        assert_eq!(prices, [("old".into(), "member".into(), 140.0), ("old".into(), "regular".into(), 150.0)]);
+        let tier_unit: String = sqlx::query_scalar("SELECT unit_id FROM item_price_tiers").fetch_one(&pool).await.unwrap();
+        assert_eq!(tier_unit, "old");
+    }
+
     #[tokio::test]
     async fn stock_opname_lines_accept_expected_qty_after_migrations() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
