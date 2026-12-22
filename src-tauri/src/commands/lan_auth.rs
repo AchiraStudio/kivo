@@ -191,6 +191,8 @@ pub fn rule(command: &str) -> Option<Rule> {
         }
 
         "set_setting" => Any(&["settings.general", "settings.hardware"]),
+        // Anyone signed in may report; the commands themselves keep the list for the owner.
+        "report_add" | "report_list" | "report_set_status" | "report_delete" => User,
         _ => return None,
     })
 }

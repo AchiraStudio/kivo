@@ -38,6 +38,16 @@ also readable as the resource `kivo://docs/instructions`.
 - Analysis: `get_margin_report`, `get_reorder_suggestions`, `get_dead_stock`,
   `get_abc_analysis`, `get_data_quality_report`, plus the `get_sales_*` / `get_profit_loss` tools.
 
+## Reporting problems to the developers
+- `report_issue` files a `bug`, `feature` or `fix` report. It needs no approval, and works on read-only connections.
+- File one when a Kivo tool keeps failing or returns something wrong, when data changed that should not
+  have, when the user reports a problem, or when the user wants something Kivo cannot do.
+- Put what was done, what happened, what was expected and the error text in `details`. Leave out customer
+  names, phone numbers and passwords.
+- Never say something was reported unless the call succeeded. Its `delivery` field says whether it can be
+  sent; repeat that to the user.
+- `list_reports` shows what was already filed and whether the developers received it.
+
 ## Rules and limits
 - `update_item`/`bulk_update_items` cannot change `avg_hpp`, stock quantity, or the
   `base unit`. Use stock tools for quantity.

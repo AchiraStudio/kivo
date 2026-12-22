@@ -531,7 +531,12 @@ async fn handle_mcp_rpc(
                     );
                 }
             }
-            match execute_mcp_tool(&ctx, tool_name, &args).await {
+            let outcome = if super::agent_reports::is_tool(tool_name) {
+                report_tool(&ctx, &bearer, tool_name, &args)
+            } else {
+                execute_mcp_tool(&ctx, tool_name, &args).await.inspect_err(|e| super::agent_reports::note_failure(&bearer, tool_name, e))
+            };
+            match outcome {
                 Ok(result) => {
                     if is_write {
                         let _ = ctx.app_handle.emit("kivo:sync", json!({ "source": "mcp", "tool": tool_name }));
@@ -1457,6 +1462,19 @@ async fn search_items_tool(ctx: &McpHttpContext, args: &Value) -> Result<Value, 
     Ok(v)
 }
 
+/// The report tools, which also need to know who is asking.
+fn report_tool(ctx: &McpHttpContext, bearer: &str, name: &str, args: &Value) -> Result<Value, String> {
+    let (provider, reporter) = super::agent_approval::who(bearer);
+    let caller = super::agent_reports::Caller {
+        provider,
+        reporter,
+        failures: super::agent_reports::recent_failures(bearer),
+        can_send: super::report_delivery::configured(),
+    };
+    let folder = super::agent::ai_dir(&ctx.app_handle, "reports")?;
+    super::agent_reports::run_tool(&folder, name, args, &caller)
+}
+
 async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Result<Value, String> {
     let state = ctx.app_handle.state::<AppState>();
     let branch_id = args
@@ -1465,10 +1483,6 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
         .unwrap_or("branch_001")
         .to_string();
 
-    if super::agent_reports::is_tool(name) {
-        return super::agent::ai_dir(&ctx.app_handle, "reports")
-            .and_then(|folder| super::agent_reports::run_tool(&folder, name, args));
-    }
     if let Some(result) =
         super::mcp_ext::execute(&ctx.pool, &ctx.app_handle, name, args, &branch_id).await
     {

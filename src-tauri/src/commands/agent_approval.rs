@@ -34,6 +34,9 @@ struct Run {
     unread: Vec<String>,
     /// The user of this run holds `sales.delete`.
     delete_sales: bool,
+    /// Which assistant and which user, for reports filed during the run.
+    provider: String,
+    user: String,
 }
 
 struct Slot {
@@ -71,7 +74,7 @@ pub struct ApprovalView {
 pub fn mint(session_id: &str) -> String {
     let token = format!("kivo_ag_{}", Uuid::new_v4().simple());
     if let Ok(mut runs) = RUNS.lock() {
-        runs.insert(token.clone(), Run { session_id: session_id.into(), approve_all: false, tools: HashSet::new(), unread: Vec::new(), delete_sales: false });
+        runs.insert(token.clone(), Run { session_id: session_id.into(), approve_all: false, tools: HashSet::new(), unread: Vec::new(), delete_sales: false, provider: String::new(), user: String::new() });
     }
     token
 }
@@ -83,6 +86,23 @@ pub fn allow_sale_delete(token: &str) {
             run.delete_sales = true;
         }
     }
+}
+
+pub fn label(token: &str, provider: &str, user: &str) {
+    if let Ok(mut runs) = RUNS.lock() {
+        if let Some(run) = runs.get_mut(token) {
+            run.provider = provider.into();
+            run.user = user.into();
+        }
+    }
+}
+
+/// The assistant and user behind a run's token; empty for any other token.
+pub fn who(token: &str) -> (String, String) {
+    RUNS.lock()
+        .ok()
+        .and_then(|r| r.get(token).map(|run| (run.provider.clone(), run.user.clone())))
+        .unwrap_or_default()
 }
 
 pub fn may_delete_sales(token: &str) -> bool {

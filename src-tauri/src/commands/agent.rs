@@ -571,7 +571,7 @@ fn instructions(branch_id: &str, mode: &str) -> String {
          You can change store data with the kivo tools. Just call the tool: Kivo itself shows the user what will change and asks for approval, so do not ask for permission in the chat first. \
          Every approval is a question to the user, so ask for as few as possible: use the bulk tools (bulk_add_items, bulk_update_items, bulk_stock_opname) with every row in ONE call instead of one call per item, and preview with dry_run when it is offered (previews need no approval). \
          If the user turns a change down, do not try it again or work around it; say what was not done and ask what they want instead. \
-         When a Kivo tool keeps failing or gives a wrong result, when the user reports a problem, or when the user asks for something Kivo cannot do yet, file it once with the report_issue tool (kind bug, feature or fix) and tell the user it was reported.",
+         You can report to the Kivo developers yourself with the report_issue tool (kind bug, feature or fix), with no approval: use it once when a Kivo tool keeps failing or gives a wrong result, when data was changed that should not have been, when the user reports a problem or asks you to report, or when the user asks for something Kivo cannot do yet. Never say something was reported unless that tool succeeded, and tell the user what its delivery field says.",
         branch
     );
     if mode != "store" {
@@ -1012,6 +1012,7 @@ pub async fn agent_send(
     if user.permissions.iter().any(|p| p == "*" || p == "sales.delete") {
         agent_approval::allow_sale_delete(&mcp.1);
     }
+    agent_approval::label(&mcp.1, provider.id(), &user.name);
 
     let branch_id = user.branch_id.clone().unwrap_or_else(|| "branch_001".into());
     // A long conversation is summarized first and continued in a fresh one, whichever CLI it runs on.
@@ -1371,7 +1372,7 @@ fn push_error(parts: &mut Vec<Part>, message: &str) {
 
 /// Short human hint for a tool call, e.g. the search query. A file is shown by its name, not its folders.
 fn describe(input: &Value) -> String {
-    let named = ["query", "url", "Url", "search", "name", "pattern"]
+    let named = ["query", "url", "Url", "search", "name", "pattern", "title"]
         .iter()
         .find_map(|k| input[*k].as_str())
         .or_else(|| {

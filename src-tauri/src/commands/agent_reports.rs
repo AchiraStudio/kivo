@@ -2,7 +2,8 @@
 //!
 //! The AI assistants file them through the `report_issue` MCP tool (and the app files one by itself when a
 //! run ends in an error), so the people who maintain Kivo can read what went wrong or what is wanted.
-//! Each report is one small JSON file in the app's data folder; nothing leaves the PC.
+//! Each report is one small JSON file in the app's data folder, and `report_delivery` sends it to the
+//! developers.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,6 +37,8 @@ pub struct Report {
     pub updated_at: String,
     /// How many times the same report came in.
     pub count: u32,
+    /// When it reached the developers; empty while it is still waiting.
+    pub sent_at: String,
 }
 
 impl Default for Report {
@@ -53,6 +56,7 @@ impl Default for Report {
             created_at: String::new(),
             updated_at: String::new(),
             count: 1,
+            sent_at: String::new(),
         }
     }
 }
@@ -139,10 +143,43 @@ pub fn add(
         created_at: now.clone(),
         updated_at: now,
         count: 1,
+        sent_at: String::new(),
     };
     write(folder, &report)?;
     trim(folder);
+    super::report_delivery::FILED.notify_one();
     Ok(report)
+}
+
+/// Reports the developers have not received yet, oldest first.
+pub fn unsent(folder: &Path) -> Vec<Report> {
+    let mut waiting: Vec<Report> = read_all(folder).into_iter().filter(|r| r.sent_at.is_empty()).collect();
+    waiting.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    waiting
+}
+
+/// Read again before writing, so a status changed while sending is kept.
+pub fn mark_sent(folder: &Path, id: &str) {
+    if let Some(mut report) = read_all(folder).into_iter().find(|r| r.id == id) {
+        report.sent_at = chrono::Utc::now().to_rfc3339();
+        if let Err(e) = write(folder, &report) {
+            eprintln!("⚠️ [Reports] Could not mark a report as sent: {}", e);
+        }
+    }
+}
+
+/// The app's own report after it stopped unexpectedly, from the newest line of the crash log.
+pub fn add_crash(folder: &Path, log: &str) {
+    let line = log.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("tanpa pesan");
+    let title = format!("Kivo berhenti mendadak: {}", clip(line, 80));
+    let tail = super::crashlog::trim_tail(log, MAX_DETAILS);
+    if read_all(folder).iter().any(|r| r.status == "open" && same_title(&r.title, &clip(&title, MAX_TITLE))) {
+        // The log stays until the user dismisses it; do not count the same crash on every start.
+        return;
+    }
+    if let Err(e) = add(folder, "bug", &title, tail, "auto", "", "") {
+        eprintln!("⚠️ [Reports] Could not file the crash report: {}", e);
+    }
 }
 
 /// The app's own report after an assistant run ended in an error.
@@ -156,11 +193,68 @@ pub fn add_failed_run(folder: &Path, provider: &str, error: &str) {
 
 // ─── MCP tools ────────────────────────────────────────────────────────────────
 
+/// How long a failed tool call stays worth quoting in a report, and how many are quoted.
+const FAILURE_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const FAILURES_QUOTED: usize = 3;
+const FAILURES_KEPT: usize = 40;
+
+/// Recent failed tool calls as (connection, when, "tool: error").
+static FAILURES: std::sync::Mutex<Vec<(String, std::time::Instant, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember a tool call that failed, so a report about it carries the real error and not only a retelling.
+pub fn note_failure(connection: &str, tool: &str, error: &str) {
+    let Ok(mut list) = FAILURES.lock() else { return };
+    list.retain(|(_, when, _)| when.elapsed() < FAILURE_AGE);
+    list.push((connection.into(), std::time::Instant::now(), format!("{}: {}", tool, clip(error, 200).replace('\n', " "))));
+    let extra = list.len().saturating_sub(FAILURES_KEPT);
+    list.drain(..extra);
+}
+
+/// The latest failures of one connection, oldest first.
+pub fn recent_failures(connection: &str) -> Vec<String> {
+    let Ok(list) = FAILURES.lock() else { return Vec::new() };
+    let mut found: Vec<String> = list
+        .iter()
+        .rev()
+        .filter(|(who, when, _)| who == connection && when.elapsed() < FAILURE_AGE)
+        .take(FAILURES_QUOTED)
+        .map(|(_, _, line)| line.clone())
+        .collect();
+    found.reverse();
+    found
+}
+
+/// What Kivo knows about whoever is calling a report tool.
+#[derive(Debug, Default)]
+pub struct Caller {
+    /// The assistant (claude, codex, agy); empty for an outside MCP client.
+    pub provider: String,
+    /// The signed-in user of the chat; empty when unknown.
+    pub reporter: String,
+    pub failures: Vec<String>,
+    /// This build knows where to send reports.
+    pub can_send: bool,
+}
+
+/// The assistant's text followed by the errors Kivo saw, with room kept for both.
+fn with_failures(details: &str, failures: &[String]) -> String {
+    if failures.is_empty() {
+        return details.to_string();
+    }
+    let seen = format!("Error alat Kivo sebelumnya:\n- {}", failures.join("\n- "));
+    let own = clip(details, MAX_DETAILS.saturating_sub(seen.chars().count() + 2));
+    if own.is_empty() {
+        seen
+    } else {
+        format!("{}\n\n{}", own, seen)
+    }
+}
+
 pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "report_issue",
-            "description": "File a bug report, a feature request or a fix request for the Kivo developers. Use it when a Kivo tool fails or returns something wrong, when the user reports a problem, or when the user asks for something Kivo cannot do yet. Give a short specific title and the details (what happened, what the user expected, any error text). The same open report is not duplicated. Afterwards tell the user it was reported.",
+            "description": "File a bug report, a feature request or a fix request for the Kivo developers. Use it when a Kivo tool fails or returns something wrong, when Kivo changes data it should not have, when the user reports a problem, or when the user asks for something Kivo cannot do yet. It needs no approval. Give a short specific title and the details (what was done, what happened, what was expected, error text). Kivo adds the version and recent tool errors itself. The same open report is not duplicated. Afterwards tell the user it was filed, and repeat what the delivery field says about sending.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -191,12 +285,20 @@ pub fn is_tool(name: &str) -> bool {
     matches!(name, "report_issue" | "list_reports")
 }
 
-pub fn run_tool(folder: &Path, name: &str, args: &Value) -> Result<Value, String> {
+pub fn run_tool(folder: &Path, name: &str, args: &Value, caller: &Caller) -> Result<Value, String> {
     let text = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
         "report_issue" => {
-            let report = add(folder, &text("kind"), &text("title"), &text("details"), "agent", "", "")?;
-            Ok(json!({ "reported": true, "id": report.id, "times_reported": report.count }))
+            let details = with_failures(&text("details"), &caller.failures);
+            let report = add(folder, &text("kind"), &text("title"), &details, "agent", &caller.reporter, &caller.provider)?;
+            let delivery = if !report.sent_at.is_empty() {
+                "The developers already received this report earlier."
+            } else if caller.can_send {
+                "Saved. Kivo emails it to the developers by itself, right away or as soon as this PC is online."
+            } else {
+                "Saved on this PC only. This copy of Kivo has no developer address yet, so it has NOT been sent."
+            };
+            Ok(json!({ "reported": true, "id": report.id, "times_reported": report.count, "delivery": delivery }))
         }
         "list_reports" => {
             let wanted = match text("status").as_str() {
@@ -212,6 +314,7 @@ pub fn run_tool(folder: &Path, name: &str, args: &Value) -> Result<Value, String
                 .map(|r| json!({
                     "id": r.id, "kind": r.kind, "title": r.title, "details": r.details, "status": r.status,
                     "source": r.source, "times_reported": r.count, "created_at": r.created_at,
+                    "sent_to_developers": !r.sent_at.is_empty(),
                 }))
                 .collect();
             Ok(json!({ "reports": list }))
@@ -398,22 +501,47 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("kivo-reports-test-{}", Uuid::new_v4().simple()));
         let handle = folder.as_path();
 
-        let filed = run_tool(handle, "report_issue", &json!({ "kind": "bug", "title": "Stok salah", "details": "Angka beda" })).unwrap();
+        let filed = run_tool(handle, "report_issue", &json!({ "kind": "bug", "title": "Stok salah", "details": "Angka beda" }), &Caller::default()).unwrap();
         assert_eq!(filed["times_reported"], 1);
-        let again = run_tool(handle, "report_issue", &json!({ "kind": "bug", "title": " stok SALAH " })).unwrap();
+        let again = run_tool(handle, "report_issue", &json!({ "kind": "bug", "title": " stok SALAH " }), &Caller::default()).unwrap();
         assert_eq!(again["times_reported"], 2);
         assert_eq!(again["id"], filed["id"]);
-        run_tool(handle, "report_issue", &json!({ "kind": "feature", "title": "Cetak label" })).unwrap();
+        run_tool(handle, "report_issue", &json!({ "kind": "feature", "title": "Cetak label" }), &Caller::default()).unwrap();
 
-        let open = run_tool(handle, "list_reports", &json!({})).unwrap();
+        let open = run_tool(handle, "list_reports", &json!({}), &Caller::default()).unwrap();
         assert_eq!(open["reports"].as_array().unwrap().len(), 2);
-        assert!(run_tool(handle, "report_issue", &json!({ "kind": "nope", "title": "x" })).is_err());
-        assert!(run_tool(handle, "report_issue", &json!({ "kind": "bug", "title": "  " })).is_err());
+        assert!(run_tool(handle, "report_issue", &json!({ "kind": "nope", "title": "x" }), &Caller::default()).is_err());
+        assert!(run_tool(handle, "report_issue", &json!({ "kind": "bug", "title": "  " }), &Caller::default()).is_err());
 
         add_failed_run(handle, "claude", "Not logged in\nplease run login");
-        let all = run_tool(handle, "list_reports", &json!({ "status": "all" })).unwrap();
+        let all = run_tool(handle, "list_reports", &json!({ "status": "all" }), &Caller::default()).unwrap();
         let titles: Vec<&str> = all["reports"].as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap()).collect();
         assert!(titles.contains(&"claude gagal menjawab: Not logged in"), "{:?}", titles);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn an_assistant_report_carries_who_filed_it_the_real_errors_and_whether_it_can_be_sent() {
+        let folder = std::env::temp_dir().join(format!("kivo-reports-test-{}", Uuid::new_v4().simple()));
+        let connection = Uuid::new_v4().to_string();
+        note_failure(&connection, "bulk_stock_opname", "FOREIGN KEY constraint failed");
+        note_failure("someone-else", "add_item", "Barcode sudah dipakai");
+        let caller = Caller { provider: "claude".into(), reporter: "Ani".into(), failures: recent_failures(&connection), can_send: true };
+        let args = json!({ "kind": "bug", "title": "Opname gagal", "details": "x".repeat(MAX_DETAILS) });
+
+        let filed = run_tool(&folder, "report_issue", &args, &caller).unwrap();
+        assert!(filed["delivery"].as_str().unwrap().contains("emails it"), "{filed}");
+        let report = read_all(&folder).remove(0);
+        assert_eq!((report.provider.as_str(), report.reporter.as_str()), ("claude", "Ani"));
+        assert!(report.details.ends_with("- bulk_stock_opname: FOREIGN KEY constraint failed"), "errors survive long details");
+        assert!(!report.details.contains("Barcode"), "another chat's errors stay out");
+        assert!(report.details.chars().count() <= MAX_DETAILS);
+
+        let offline = run_tool(&folder, "report_issue", &json!({ "kind": "fix", "title": "Label" }), &Caller::default()).unwrap();
+        assert!(offline["delivery"].as_str().unwrap().contains("NOT been sent"), "{offline}");
+        mark_sent(&folder, filed["id"].as_str().unwrap());
+        let again = run_tool(&folder, "report_issue", &args, &caller).unwrap();
+        assert!(again["delivery"].as_str().unwrap().contains("already received"), "{again}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

@@ -1274,6 +1274,26 @@ async fn handle_lan_rpc(
             crate::commands::health::delete_medicine_preset(id, state).await.map(|_| serde_json::json!({ "success": true }))
         }
 
+        // --- REPORTS ---
+        // The caller is whoever signed in to this PC (the bearer), not the token the device
+        // holds for itself, which a second cashier PC fills in with its own.
+        "report_add" | "report_list" | "report_set_status" | "report_delete" => {
+            use crate::commands::agent_reports as reports;
+            let token = lan_auth::bearer(&headers).to_string();
+            let text = |key: &str| p.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let app = ctx.app_handle.clone();
+            match cmd {
+                "report_add" => reports::report_add(app, token, text("kind"), text("title"), text("details"), state)
+                    .await.map(|d| serde_json::to_value(d).unwrap_or_default()),
+                "report_list" => reports::report_list(app, token, state)
+                    .await.map(|d| serde_json::to_value(d).unwrap_or_default()),
+                "report_set_status" => reports::report_set_status(app, token, text("id"), text("status"), state)
+                    .await.map(|_| serde_json::json!({ "success": true })),
+                _ => reports::report_delete(app, token, text("id"), state)
+                    .await.map(|_| serde_json::json!({ "success": true })),
+            }
+        }
+
         unknown => Err(format!("Perintah RPC '{}' tidak didukung oleh Server Induk", unknown)),
     };
 

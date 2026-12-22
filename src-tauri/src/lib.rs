@@ -56,6 +56,18 @@ pub fn run() {
             app.manage(AppState { db_pool: pool.clone() });
 
             println!("✅ Database connected & AppState managed.");
+
+            // A crash from the last run becomes a report, and waiting reports are sent.
+            if let (Some(crash_log), Ok(reports)) =
+                (commands::crashlog::log_path(&handle), commands::agent::ai_dir(&handle, "reports"))
+            {
+                if let Ok(log) = std::fs::read_to_string(crash_log) {
+                    if !log.trim().is_empty() {
+                        commands::agent_reports::add_crash(&reports, &log);
+                    }
+                }
+            }
+            commands::report_delivery::spawn_sender(handle.clone(), pool.clone());
             commands::sync::spawn_sync_worker(pool.clone());
             commands::sync::spawn_pull_worker(pool.clone(), handle.clone());
 

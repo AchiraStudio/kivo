@@ -35,5 +35,6 @@ pub mod mcp_ext;
 pub mod whatsapp;
 pub mod costing;
 pub mod crashlog;
+pub mod report_delivery;
 
 

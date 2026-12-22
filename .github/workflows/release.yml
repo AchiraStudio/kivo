@@ -153,6 +153,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Optional: baked into the frontend at build time. Leave the secrets
           # unset to use the defaults compiled into the app.
+          # Where Kivo sends bug reports (docs/report-relay). Unset: reports wait on the shop PC.
+          KIVO_REPORT_URL: ${{ vars.KIVO_REPORT_URL }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         with:
@@ -163,6 +165,8 @@ jobs:
         if: github.ref_type != 'tag'
         run: npm run tauri -- build
         env:
+          # Where Kivo sends bug reports (docs/report-relay). Unset: reports wait on the shop PC.
+          KIVO_REPORT_URL: ${{ vars.KIVO_REPORT_URL }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
@@ -244,6 +248,8 @@ jobs:
           KIVO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KIVO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KIVO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # Where Kivo sends bug reports (docs/report-relay). Unset: reports wait on the shop PC.
+          KIVO_REPORT_URL: ${{ vars.KIVO_REPORT_URL }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
