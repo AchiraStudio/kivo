@@ -758,7 +758,9 @@ export default function POS({ onRegisterBarcode }: POSProps = {}) {
     setCart([]); 
     setCartDiscount(0); 
     setCustomGrandTotal(null);
-    setSearch(''); 
+    // A member applies to one sale only; the next one starts as Pelanggan Umum.
+    setSelectedCustomer(null);
+    setSearch('');
     setShowPayment(false);
     setSelectedCartIdx(-1);
     
