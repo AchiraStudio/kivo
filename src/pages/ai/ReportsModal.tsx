@@ -1,4 +1,5 @@
-// Bug reports, feature requests and fix requests. Everyone can send one; the owner reads them here.
+// Bug reports, feature requests and fix requests. Everyone can send one; the owner reads them here,
+// and Kivo sends each one to its developers by itself.
 // The assistants file them too (report_issue), and Kivo files one by itself when an assistant run fails.
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink, RotateCcw, Trash2 } from 'lucide-react';
@@ -10,6 +11,7 @@ import {
   addReport, deleteReport, listReports, openReportOnGithub, Report, ReportKind, REPORT_KINDS, REPORT_SOURCE, setReportStatus,
   submitReport,
 } from '../../lib/agent';
+import { isRemoteClient } from '../../lib/runtime';
 
 type Filter = 'open' | 'done' | 'all';
 
@@ -31,16 +33,26 @@ export function reportsToMarkdown(reports: Report[]): string {
     .join('\n');
 }
 
-/** `token` is null on the sign-in screen: anyone can report there, with no account. */
-export default function ReportsModal({ token, owner, onClose }: { token: string | null; owner: boolean; onClose: () => void }) {
+interface Props {
+  /** Null on the sign-in screen: anyone can report there, with no account. */
+  token: string | null;
+  owner: boolean;
+  onClose: () => void;
+  /** Text already filled in, e.g. from the chat answer being reported. Nothing is sent until the button is pressed. */
+  draft?: { title: string; details: string };
+}
+
+export default function ReportsModal({ token, owner, onClose, draft }: Props) {
   const [reports, setReports] = useState<Report[] | null>(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<Filter>('open');
   const [kind, setKind] = useState<ReportKind>('bug');
-  const [title, setTitle] = useState('');
-  const [details, setDetails] = useState('');
+  const [title, setTitle] = useState(draft?.title ?? '');
+  const [details, setDetails] = useState(draft?.details ?? '');
   const [sending, setSending] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState('');
+  // The GitHub page is opened by the PC that holds the report.
+  const holdsReports = !isRemoteClient();
 
   const load = () => {
     if (!owner || !token) return;
@@ -92,7 +104,7 @@ export default function ReportsModal({ token, owner, onClose }: { token: string 
 
   return (
     <Modal
-      title="Laporan"
+      title="Lapor masalah"
       subtitle="Bug, permintaan fitur, dan perbaikan"
       onClose={onClose}
       size="2xl"
@@ -111,7 +123,9 @@ export default function ReportsModal({ token, owner, onClose }: { token: string 
         <section className="space-y-2">
           <h3 className="text-sm font-bold text-heading">Kirim laporan</h3>
           <p className="text-xs text-dim">
-            {token ? 'Asisten AI juga bisa melaporkan sendiri, dan Kivo membuat laporan otomatis kalau asisten gagal menjawab.' : 'Tidak perlu akun. Laporan dibaca oleh pemilik toko.'}
+            {draft
+              ? 'Isi chat di bawah ikut terkirim. Tambahkan apa yang salah, dan hapus yang tidak perlu.'
+              : token ? 'Kivo mengirim laporan ke pengembang secara otomatis.' : 'Tidak perlu akun. Laporan dikirim ke pemilik toko dan pengembang.'}
           </p>
           <Select
             ariaLabel="Jenis laporan"
@@ -128,7 +142,7 @@ export default function ReportsModal({ token, owner, onClose }: { token: string 
             onChange={(e) => setTitle(e.target.value)}
           />
           <textarea
-            className={`${field} resize-y min-h-20`}
+            className={`${field} resize-y ${draft ? 'min-h-52' : 'min-h-20'}`}
             aria-label="Detail laporan"
             placeholder="Apa yang terjadi, apa yang diharapkan, langkah-langkahnya"
             maxLength={4000}
@@ -173,9 +187,10 @@ export default function ReportsModal({ token, owner, onClose }: { token: string 
                         {r.reporter ? ` (${r.reporter})` : ''}
                         {r.provider ? ` · ${r.provider}` : ''} · v{r.app_version} · {when(r.created_at)}
                         {r.count > 1 ? ` · terjadi ${r.count} kali` : ''}
+                        {r.sent_at ? ' · terkirim ke pengembang' : ' · belum terkirim'}
                       </p>
                     </div>
-                    <button
+                    {holdsReports && <button
                       type="button"
                       aria-label={`Buka ${r.title} di GitHub sebagai issue baru`}
                       title="Buka di GitHub sebagai issue baru (belum terkirim sebelum kamu menekan Submit di sana)"
@@ -183,7 +198,7 @@ export default function ReportsModal({ token, owner, onClose }: { token: string 
                       className="p-2 rounded-md text-dim hover:text-heading hover:bg-muted cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     >
                       <ExternalLink size={14} aria-hidden="true" />
-                    </button>
+                    </button>}
                     <Button
                       variant="outline"
                       size="sm"

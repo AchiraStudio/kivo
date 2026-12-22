@@ -117,6 +117,9 @@ const LOCAL_ONLY_COMMANDS = new Set([
   'get_crash_log',
   'clear_crash_log',
 
+  // This PC's own AI tool server: the main PC has nothing to answer these with.
+  'get_mcp_status', 'set_mcp_enabled', 'regenerate_mcp_token', 'list_mcp_tools',
+
   // Hardware & Discovery
   'get_lan_status',
   'get_lan_peers',

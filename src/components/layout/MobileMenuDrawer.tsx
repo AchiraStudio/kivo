@@ -11,6 +11,7 @@ import {
   MessageCircle,
   ArrowUpCircle,
   Server,
+  Bug,
   type LucideIcon,
 } from 'lucide-react';
 import { useAuthStore } from '../../store/AuthStore';
@@ -29,6 +30,7 @@ interface MobileMenuDrawerProps {
   onOpenHostQr: () => void;
   onOpenAIChat?: () => void;
   onChangeHost?: () => void;
+  onOpenReports: () => void;
   onLogout: () => void;
 }
 
@@ -66,6 +68,7 @@ export default function MobileMenuDrawer({
   onOpenHostQr,
   onOpenAIChat,
   onChangeHost,
+  onOpenReports,
   onLogout,
 }: MobileMenuDrawerProps) {
   const { user } = useAuthStore();
@@ -158,6 +161,15 @@ export default function MobileMenuDrawer({
             Kivo AI
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={run(onOpenReports)}
+          className="w-full min-h-[52px] flex items-center gap-3 px-4 rounded-2xl border border-line bg-card text-sm font-bold text-heading cursor-pointer active:bg-muted"
+        >
+          <Bug size={19} strokeWidth={1.8} className="text-primary" />
+          Lapor masalah
+        </button>
 
         {/* Per-device and open to everyone: a cashier needs this on their own phone without Settings access. */}
         <button

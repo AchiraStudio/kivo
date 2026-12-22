@@ -347,6 +347,7 @@ export function installMockHost(): MockHost {
     },
     get_item_price_tiers: (p) => byId(db.items, p.itemId)?.price_tiers || [],
     get_stock_overview: () => db.items.map(stockRow),
+    report_list: () => [],
     get_low_stock_alerts: () =>
       db.items
         .filter((i) => i.current_stock <= i.min_stock)

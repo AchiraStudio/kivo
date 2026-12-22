@@ -14,7 +14,7 @@ export default function ApprovalCard({ items, onAnswer }: {
   const canRemember = items.every((i) => !i.destructive);
   const sameTool = items.every((i) => i.tool === items[0].tool);
   return (
-    <div role="alertdialog" aria-label="Persetujuan perubahan data" className="mb-2 rounded-lg border border-primary/40 bg-card p-3 shadow-sm">
+    <div role="alertdialog" aria-label="Persetujuan perubahan data" className="mb-2 rounded-2xl border border-primary/40 bg-card px-4 py-3 shadow-sm">
       <div className="flex items-center gap-2 text-sm font-bold text-heading">
         <ShieldCheck size={16} className="text-primary-text" aria-hidden="true" />
         AI ingin mengubah data{items.length > 1 || total > 1 ? ` (${total} perubahan)` : ''}

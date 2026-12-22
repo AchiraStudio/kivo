@@ -28,7 +28,6 @@ try {
   localStorage.setItem('kivo-theme', theme);
   localStorage.setItem('kivo_host_url', 'http://192.168.1.8:3699'); // shown in the UI; the mock host answers by path
   localStorage.removeItem('pos-storage');
-  localStorage.setItem('kivo_sidebar_collapsed', 'false');
   sessionStorage.setItem('kivo_tour_done', '1');
 } catch {
   /* storage unavailable: the demo still runs */

@@ -1,7 +1,7 @@
 // The Kivo AI window: chat with your own Claude Code, Codex or Antigravity account.
 // Chats are run and saved by the backend, so this window can be closed and reopened at any time.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { PanelLeft, PanelRight } from 'lucide-react';
+import { Flag, Gauge, PanelLeft } from 'lucide-react';
 import PopoutBar from '../../components/layout/PopoutBar';
 import Select from '../../components/ui/Select';
 import ConfirmModal from '../../components/ui/ConfirmModal';
@@ -15,18 +15,18 @@ import {
   SessionSummary, stopMessage, Usage,
 } from '../../lib/agent';
 import ApprovalCard from './ApprovalCard';
-import ChatMessages from './ChatMessages';
+import AiMenu from './AiMenu';
+import ChatMessages, { typedText } from './ChatMessages';
+import ChatSidebar from './ChatSidebar';
 import ContextMeter from './ContextMeter';
 import Composer, { Attachment } from './Composer';
-import HistoryPanel from './HistoryPanel';
 import LockModal from './LockModal';
 import ReportsModal from './ReportsModal';
 import TasksModal from './TasksModal';
 import ImportModal from './ImportModal';
 import TerminalModal from './TerminalModal';
-import NavSidebar from './NavSidebar';
 import ToolsModal from './ToolsModal';
-import { UsageModal } from './Usage';
+import { fiveHourLeft, UsageModal } from './Usage';
 import Welcome from './Welcome';
 
 const COMMANDS_KEY = 'kivo_ai_commands';
@@ -58,8 +58,33 @@ function previewOf(s: Session): string {
 }
 
 // Same look as the window buttons next to them in the bar.
-const barButton =
-  'h-full w-8 flex items-center justify-center text-dim hover:text-heading hover:bg-muted cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:text-primary-text';
+const barBase =
+  'h-8 rounded-lg flex items-center justify-center text-dim hover:text-heading hover:bg-muted cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:text-primary-text';
+const barButton = `${barBase} w-8`;
+const barLabel = `${barBase} gap-1.5 px-2.5 text-xs font-semibold tnum`;
+
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** A report about one answer, filled in from the chat for the user to check before sending. */
+function reportDraft(session: Session, index: number) {
+  const answer = session.messages[index];
+  const asked = session.messages[index - 1]?.role === 'user' ? typedText(session.messages[index - 1].parts).trim() : '';
+  const said = answer.parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n').trim();
+  const problems = answer.parts.flatMap((p) =>
+    p.type === 'error' ? [p.text] : p.type === 'tool' && p.status === 'error' ? [`Alat gagal: ${p.name.replace('mcp__kivo__', '')}`] : [],
+  );
+  const lines = [
+    '', '--- Dari chat ---',
+    `Asisten: ${PROVIDERS[session.provider].name}${session.model ? ` (${session.model})` : ''}`,
+    asked && `Pertanyaan: ${clip(asked, 600)}`,
+    said && `Jawaban: ${clip(said, 1500)}`,
+    problems.length > 0 && `Error: ${clip(problems.join('; '), 600)}`,
+  ];
+  return {
+    title: clip(`Jawaban AI bermasalah: ${asked.split('\n')[0] || session.title}`, 119),
+    details: lines.filter((l) => typeof l === 'string').join('\n'),
+  };
+}
 
 export default function AIWorkspace() {
   const { user, token } = useAuthStore();
@@ -86,15 +111,15 @@ export default function AIWorkspace() {
   const [draft, setDraftState] = useState(() => localStorage.getItem(draftKey(null)) ?? '');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [search, setSearch] = useState('');
-  const [showNav, setShowNav] = useState(() => window.innerWidth >= 900);
-  const [showHistory, setShowHistory] = useState(() => window.innerWidth >= 1150);
+  const [showSide, setShowSide] = useState(() => window.innerWidth >= 720);
   const [sending, setSending] = useState(false);
   const [checking, setChecking] = useState(false);
   const [toDelete, setToDelete] = useState<SessionSummary | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [toolsTab, setToolsTab] = useState<'commands' | 'tools' | null>(null);
   const [showLocks, setShowLocks] = useState(false);
-  const [showReports, setShowReports] = useState(false);
+  /** The report window: closed, open, or open with text from a chat answer. */
+  const [report, setReport] = useState<{ draft?: { title: string; details: string } } | null>(null);
   const [showTasks, setShowTasks] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
@@ -239,8 +264,7 @@ export default function AIWorkspace() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         e.stopPropagation();
-        setShowNav(true);
-        setShowHistory(true);
+        setShowSide(true);
         setTimeout(() => searchRef.current?.focus(), 30);
       }
     };
@@ -408,16 +432,49 @@ export default function AIWorkspace() {
 
   const query = search.toLowerCase();
   const shown = sessions.filter((s) => `${s.title} ${s.preview}`.toLowerCase().includes(query));
-  const footnote = ready
-    ? `AI bisa keliru, periksa angka penting. ${PROVIDERS[provider].name} · ${activeModel?.id ? activeModel.label : 'model bawaan'} · ${activeMode === 'store' ? 'bisa ubah data, dengan persetujuan' : 'hanya lihat'}`
-    : 'Chat tersimpan otomatis. Menutup jendela tidak menghentikan jawaban.';
+  const footnote = !ready
+    ? 'Chat tersimpan otomatis. Menutup jendela tidak menghentikan jawaban.'
+    : activeMode === 'store'
+      ? 'AI bisa keliru, periksa angka penting. Perubahan data selalu minta persetujuan.'
+      : 'Hanya lihat: AI tidak mengubah data. Periksa angka penting.';
+
+  // The assistant of a chat is fixed, so picking another one while a chat is open starts a new chat.
+  const pickProvider = (id: ProviderId) => {
+    if (id === provider) return;
+    if (session) newChat(id);
+    else {
+      setChatPick(null);
+      setProvider(id);
+    }
+  };
+  const providerNote = (id: ProviderId) => {
+    const p = providers?.find((x) => x.id === id);
+    if (!p) return '';
+    if (!p.installed) return ' · belum terpasang';
+    if (!p.signed_in) return ' · belum masuk';
+    return p.models.some((m) => modelAllowed(id, m.id)) ? '' : ' · dikunci';
+  };
 
   const pickers = (
     <>
       <Select
         size="sm"
+        pill
+        ariaLabel="Asisten"
+        className="max-w-40"
+        value={provider}
+        onChange={(v) => pickProvider(v as ProviderId)}
+        options={PROVIDER_IDS.map((id) => ({
+          value: id,
+          label: `${PROVIDERS[id].name}${providerNote(id)}`,
+          disabled: providerNote(id) === ' · dikunci',
+        }))}
+      />
+      <Select
+        size="sm"
+        pill
         ariaLabel="Model"
-        className="w-44"
+        className="max-w-44"
         value={activeModel?.id}
         placeholder="Model"
         disabled={!ready}
@@ -430,8 +487,9 @@ export default function AIWorkspace() {
       />
       <Select
         size="sm"
+        pill
         ariaLabel="Effort"
-        className="w-40"
+        className="max-w-40"
         value={activeEffort}
         placeholder="Effort"
         disabled={!ready || (efforts.length === 1 && efforts[0] === '')}
@@ -441,82 +499,89 @@ export default function AIWorkspace() {
     </>
   );
 
+  const openUsage = () => {
+    loadUsage(PROVIDER_IDS);
+    setShowUsage(true);
+  };
+  const left = fiveHourLeft(usage[provider]);
+
   // In its own window this header is the window bar itself, so there is a single bar on top.
   const windowed = getPopoutPage() === 'ai';
   const headerContent = (
     <>
-      <span className="text-xs font-bold text-heading shrink-0">Kivo AI</span>
-      <span className="w-px h-4 bg-line shrink-0" aria-hidden="true" />
-      <h1 className="text-xs font-semibold text-body truncate min-w-0">{session?.title ?? 'Chat baru'}</h1>
-      <span className="flex items-center gap-1.5 h-6 px-2 rounded-md border border-line bg-card text-[11px] font-semibold text-heading shrink-0">
-        <span className={`w-1.5 h-1.5 rounded-full ${ready ? 'bg-success' : 'bg-line-strong'}`} aria-hidden="true" />
-        {PROVIDERS[provider].name}
-        <span className="sr-only">{ready ? ', tersambung' : ', belum tersambung'}</span>
-      </span>
+      <button type="button" className={barButton} aria-pressed={showSide} onClick={() => setShowSide((v) => !v)} title="Riwayat chat" aria-label="Riwayat chat">
+        <PanelLeft size={15} strokeWidth={1.75} aria-hidden="true" />
+      </button>
+      <h1 className="text-[13px] font-bold text-heading truncate min-w-0">{session?.title ?? 'Chat baru'}</h1>
     </>
   );
-  const panelButtons = (
+  const headerActions = (
     <>
-      <button type="button" className={barButton} aria-pressed={showNav} onClick={() => setShowNav((v) => !v)} title="Menu kiri" aria-label="Menu kiri">
-        <PanelLeft size={14} strokeWidth={1.75} aria-hidden="true" />
+      {left !== null && (
+        <button type="button" className={barLabel} onClick={openUsage} title={`Sisa limit 5 jam ${PROVIDERS[provider].name}`}>
+          <Gauge size={14} strokeWidth={1.75} aria-hidden="true" /> {left}%<span className="sr-only"> sisa limit</span>
+        </button>
+      )}
+      <button type="button" className={barLabel} onClick={() => setReport({})} title="Lapor bug, permintaan fitur, atau perbaikan">
+        <Flag size={14} strokeWidth={1.75} aria-hidden="true" /> Lapor
       </button>
-      <button type="button" className={barButton} aria-pressed={showHistory} onClick={() => setShowHistory((v) => !v)} title="Riwayat chat" aria-label="Riwayat chat">
-        <PanelRight size={14} strokeWidth={1.75} aria-hidden="true" />
-      </button>
+      <AiMenu
+        buttonClass={barButton}
+        onCommands={() => setToolsTab('commands')}
+        onTools={() => setToolsTab('tools')}
+        onUsage={openUsage}
+        onRecheck={refreshProviders}
+        onTasks={access?.policy ? () => setShowTasks(true) : undefined}
+        onImport={access?.policy ? () => setShowImport(true) : undefined}
+        onTerminal={access?.policy ? () => setShowTerminal(true) : undefined}
+        onLocks={access?.policy ? () => setShowLocks(true) : undefined}
+      />
     </>
   );
 
   return (
-    <div className="flex flex-col h-full min-h-0 w-full bg-background text-body">
+    <div className="flex flex-col h-full min-h-0 w-full text-body">
       {windowed ? (
-        <PopoutBar title="Kivo AI" actions={panelButtons}>
+        <PopoutBar title="Kivo AI" actions={headerActions}>
           {headerContent}
         </PopoutBar>
       ) : (
-        <header className="h-9 shrink-0 flex items-center gap-2 pl-3 border-b border-line bg-sidebar">
+        <header className="relative z-30 h-11 shrink-0 flex items-center gap-2 px-2.5">
           {headerContent}
           <span className="flex-1" />
-          <div className="flex h-full">{panelButtons}</div>
+          <div className="flex items-center gap-0.5 h-full shrink-0">{headerActions}</div>
         </header>
       )}
 
-      <div className="flex flex-1 min-h-0">
-        {showNav && (
-          <NavSidebar
-            providers={providers}
-            provider={provider}
-            isLocked={(p) => !p.models.some((m) => modelAllowed(p.id, m.id))}
-            onPickProvider={(id) => id !== provider && newChat(id)}
+      {/* One panel divided by hairlines, the same shape as the dashboard. */}
+      <div className="flex flex-1 min-h-0 mx-2.5 mb-2.5 bg-card border border-line rounded-xl overflow-hidden">
+        {showSide && (
+          <ChatSidebar
+            sessions={shown}
+            activeId={session?.id ?? null}
+            loading={listLoading}
             search={search}
-            onSearch={(s) => {
-              setSearch(s);
-              if (s) setShowHistory(true);
-            }}
+            onSearch={setSearch}
             searchRef={searchRef}
             onNewChat={() => newChat()}
-            onHistory={() => setShowHistory((v) => !v)}
-            onCommands={() => setToolsTab('commands')}
-            onTools={() => setToolsTab('tools')}
-            onUsage={() => {
-              loadUsage(PROVIDER_IDS);
-              setShowUsage(true);
-            }}
-            usage={usage}
-            onReports={() => setShowReports(true)}
-            onTasks={access?.policy ? () => setShowTasks(true) : undefined}
-            onImport={access?.policy ? () => setShowImport(true) : undefined}
-            onTerminal={access?.policy ? () => setShowTerminal(true) : undefined}
-            onLocks={access?.policy ? () => setShowLocks(true) : undefined}
-            onRecheck={refreshProviders}
-            checking={checking}
-            userName={user?.name ?? ''}
-            userRole={user?.role ?? ''}
+            onOpen={(id) => openSession(id).catch((e) => toast.error(String(e)))}
+            onRename={rename}
+            onDelete={setToDelete}
           />
         )}
 
-        <section className="flex-1 min-w-0 flex flex-col min-h-0 bg-muted" aria-label="Percakapan">
+        <section className="flex-1 min-w-0 flex flex-col min-h-0" aria-label="Percakapan">
           {session ? (
-            <ChatMessages key={session.id} sessionId={session.id} messages={session.messages} running={running} />
+            <ChatMessages
+              key={session.id}
+              sessionId={session.id}
+              messages={session.messages}
+              running={running}
+              onReport={(index) => setReport({ draft: reportDraft(session, index) })}
+              onOpenReports={access?.policy ? () => setReport({}) : undefined}
+              // Never overwrite something half typed.
+              onRetry={(text) => insert(draft.trim() ? `${draft}\n${text}` : text)}
+            />
           ) : (
             <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar flex p-6">
               <div className="m-auto w-full flex justify-center">
@@ -525,10 +590,10 @@ export default function AIWorkspace() {
             </div>
           )}
 
-          <div className="shrink-0 px-5 pb-3 pt-2">
+          <div className="shrink-0 px-4 pb-2.5 pt-1">
             <div className="max-w-3xl mx-auto relative">
               {suggestions.length > 0 && (
-                <div className="absolute bottom-full mb-2 left-0 w-72 bg-elevated border border-line rounded-lg shadow-lg p-1 z-20">
+                <div className="absolute bottom-full mb-2 left-0 w-72 bg-elevated border border-line rounded-xl shadow-lg p-1 z-20">
                   {suggestions.map((c) => (
                     <button key={c} type="button" onClick={() => insert(`/${c} `)} className="w-full text-left px-2.5 py-1.5 rounded-md text-xs font-mono text-heading hover:bg-muted cursor-pointer">
                       /{c}
@@ -579,22 +644,11 @@ export default function AIWorkspace() {
                   />
                 }
               />
-              <p className="mt-2 text-center text-[11px] text-dim">{footnote}</p>
+              <p className="mt-1.5 text-center text-[11px] text-dim">{footnote}</p>
             </div>
           </div>
         </section>
 
-        {showHistory && (
-          <HistoryPanel
-            sessions={shown}
-            activeId={session?.id ?? null}
-            searching={!!search}
-            loading={listLoading}
-            onOpen={(id) => openSession(id).catch((e) => toast.error(String(e)))}
-            onRename={rename}
-            onDelete={setToDelete}
-          />
-        )}
       </div>
 
       {toDelete && (
@@ -645,13 +699,13 @@ export default function AIWorkspace() {
           onClose={() => setShowImport(false)}
           onImported={() => {
             setShowImport(false);
-            setShowHistory(true);
+            setShowSide(true);
             refreshList();
           }}
         />
       )}
       {showTasks && access?.policy && token && <TasksModal token={token} providers={providers ?? []} onClose={() => setShowTasks(false)} />}
-      {showReports && token && <ReportsModal token={token} owner={!!access?.policy} onClose={() => setShowReports(false)} />}
+      {report && token && <ReportsModal token={token} owner={!!access?.policy} draft={report.draft} onClose={() => setReport(null)} />}
       {showLocks && access?.policy && token && (
         <LockModal
           access={access}

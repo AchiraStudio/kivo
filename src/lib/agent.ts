@@ -1,6 +1,8 @@
 // Kivo AI workspace: types and calls for the Claude Code / Codex / Antigravity bridge.
 // Always runs on this PC (the CLIs and the user's AI account live here), never on a LAN host.
 import { invoke } from '@tauri-apps/api/core';
+import { invoke as invokeOnMainPc } from './api';
+import { isRemoteClient } from './runtime';
 
 export type ProviderId = 'claude' | 'codex' | 'agy';
 /** `store` changes data, but every change waits for the user's approval. */
@@ -214,6 +216,8 @@ export interface Report {
   created_at: string;
   updated_at: string;
   count: number;
+  /** Empty until the developers have received it. */
+  sent_at?: string;
 }
 export const REPORT_KINDS: { id: ReportKind; label: string }[] = [
   { id: 'bug', label: 'Bug' },
@@ -221,16 +225,19 @@ export const REPORT_KINDS: { id: ReportKind; label: string }[] = [
   { id: 'fix', label: 'Perbaikan' },
 ];
 export const REPORT_SOURCE: Record<Report['source'], string> = { agent: 'Dilaporkan AI', auto: 'Otomatis', user: 'Pengguna' };
+/** A desktop keeps its own reports. A phone or browser has none, so it files them on the main PC. */
+const reportCall = <T>(command: string, args: Record<string, unknown>) =>
+  isRemoteClient() ? invokeOnMainPc<T>(command, args) : invoke<T>(command, args);
 export const addReport = (token: string, kind: ReportKind, title: string, details: string) =>
-  invoke<Report>('report_add', { token, kind, title, details });
+  reportCall<Report>('report_add', { token, kind, title, details });
 /** Works without an account or a sign-in. */
 export const submitReport = (kind: ReportKind, title: string, details: string) =>
   invoke<void>('report_submit', { kind, title, details });
 export const openReportOnGithub = (token: string, id: string) => invoke<void>('report_open_github', { token, id });
-export const listReports = (token: string) => invoke<Report[]>('report_list', { token });
+export const listReports = (token: string) => reportCall<Report[]>('report_list', { token });
 export const setReportStatus = (token: string, id: string, status: 'open' | 'done') =>
-  invoke<void>('report_set_status', { token, id, status });
-export const deleteReport = (token: string, id: string) => invoke<void>('report_delete', { token, id });
+  reportCall<void>('report_set_status', { token, id, status });
+export const deleteReport = (token: string, id: string) => reportCall<void>('report_delete', { token, id });
 
 export const getUsage = (provider: ProviderId) => invoke<Usage>('agent_usage', { provider });
 /** Claude Code has to send one tiny test message to give a current number. */

@@ -9,14 +9,14 @@
    ───────────────────────────────────────────────────────────── */
 :root {
   /* Surfaces - Paper Neutral */
-  --color-background: #f7f7f8;
+  --color-background: #f4f3f8;
   --color-card: #ffffff;
   --color-elevated: #ffffff;
   --color-input: #ffffff;
-  --color-muted: #efeff2;
-  --color-muted-hover: #e4e5ea;
-  --color-line: #dfdfe5;
-  --color-line-strong: #8e939f;
+  --color-muted: #eeecf4;
+  --color-muted-hover: #e4e1ec;
+  --color-line: #e4e2ec;
+  --color-line-strong: #878c99;
 
   /* Text */
   --color-heading: #141518;
@@ -124,6 +124,10 @@
   /* Legacy alias kept for compatibility */
   --color-brand-light: var(--color-primary);
   --color-brand-violet: var(--color-primary);
+
+  --radius-lg: 0.75rem;
+  --radius-xl: 1.15rem;
+  --radius-2xl: 1.4rem;
 
   --animate-fade-in: fade-in 0.14s ease-out;
   --animate-pop-in: pop-in 0.14s cubic-bezier(0.16, 1, 0.3, 1);
@@ -251,6 +255,42 @@
     padding: 8px 12px;
     font-size: 0.875rem;
   }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Compact desktop density (2.0). Spacing and type are in rem, so one
+   root size tightens every screen. Phones keep 16px touch targets.
+   ───────────────────────────────────────────────────────────── */
+@media screen and (min-width: 768px) {
+  html {
+    font-size: 15px;
+  }
+
+  /* Data rows only: cells that span the table are empty and loading states. */
+  main table tbody tr > td:not([colspan]) {
+    padding-top: 0.375rem;
+    padding-bottom: 0.375rem;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Canvas and cards (2.0): a faint wash behind the pages and a
+   soft lift under cards in light mode. Dark mode stays flat.
+   ───────────────────────────────────────────────────────────── */
+.app-canvas {
+  background-image:
+    radial-gradient(70rem 32rem at 0% 0%, color-mix(in srgb, var(--color-primary) 7%, transparent), transparent 70%),
+    radial-gradient(60rem 34rem at 100% 100%, color-mix(in srgb, #e8825a 7%, transparent), transparent 70%);
+}
+html:not(.dark) .app-canvas .bg-card:is(.rounded-xl, .rounded-2xl) {
+  box-shadow: 0 1px 2px rgb(31 24 56 / 0.04), 0 12px 28px -20px rgb(31 24 56 / 0.22);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-primary) 24%, transparent);
+}
+input, textarea {
+  caret-color: var(--color-primary);
 }
 
 /* ─────────────────────────────────────────────────────────────

@@ -128,7 +128,7 @@ export default function Modal({
       >
         {hasHeader && (
           <div
-            className={`px-4 sm:px-5 py-3.5 border-b border-line flex items-center justify-between gap-3 shrink-0 ${headerClassName}`}
+            className={`px-4 py-2.5 border-b border-line flex items-center justify-between gap-3 shrink-0 ${headerClassName}`}
           >
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               {renderIcon()}
@@ -166,14 +166,14 @@ export default function Modal({
         <div
           className={`flex-1 ${
             scrollable ? 'overflow-y-auto custom-scrollbar' : 'overflow-visible'
-          } ${noPadding ? '' : 'p-4 sm:p-5'} ${bodyClassName}`}
+          } ${noPadding ? '' : 'p-4'} ${bodyClassName}`}
         >
           {children}
         </div>
 
         {footer && (
           <div
-            className={`px-4 sm:px-5 py-3 border-t border-line bg-muted/30 flex items-center justify-end gap-2 shrink-0 ${footerClassName}`}
+            className={`px-4 py-2.5 border-t border-line bg-muted/30 flex items-center justify-end gap-2 shrink-0 ${footerClassName}`}
           >
             {footer}
           </div>

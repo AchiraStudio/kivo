@@ -56,7 +56,7 @@ export async function openPageWindow(page: string, title: string): Promise<void>
     title: `Kivo: ${title}`,
     // The chat accepts dropped pictures and files; the window would otherwise swallow the drop.
     dragDropEnabled: page !== 'ai',
-    // The AI window has a chat list on both sides, so it starts wider.
+    // The AI window has a chat list beside the conversation, so it starts wider.
     width: page === 'ai' ? 1280 : 1100,
     height: page === 'ai' ? 820 : 720,
     minWidth: 640,

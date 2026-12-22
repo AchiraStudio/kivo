@@ -42,24 +42,10 @@ function Bar({ bucket, label }: { bucket: UsageBucket; label: string }) {
   );
 }
 
-/** Two thin bars under an assistant in the left column. */
-export function UsageSummary({ usage }: { usage: Usage | undefined }) {
-  const five = tightest(usage, '5h');
-  const week = tightest(usage, 'weekly');
-  if (!five && !week) return null;
-  return (
-    <span className="mt-1.5 grid grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 text-[10px] text-dim tnum">
-      {([['5 jam', five], ['Minggu', week]] as const).map(([label, bucket]) =>
-        bucket ? (
-          <span key={label} className="contents">
-            <span>{label}</span>
-            <Bar bucket={bucket} label={label} />
-            <span className="text-right w-7">{percent(bucket)}%</span>
-          </span>
-        ) : null,
-      )}
-    </span>
-  );
+/** Percent left of the 5 hour limit closest to running out, or null when unknown. */
+export function fiveHourLeft(usage: Usage | undefined): number | null {
+  const bucket = tightest(usage, '5h');
+  return bucket ? percent(bucket) : null;
 }
 
 function Group({ group, mine }: { group: UsageGroup; mine: boolean }) {

@@ -19,7 +19,7 @@ interface PopoutBarProps {
 }
 
 const btn =
-  'h-full w-8 flex items-center justify-center text-dim hover:text-heading hover:bg-muted transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
+  'h-8 w-8 rounded-lg flex items-center justify-center text-dim hover:text-heading hover:bg-muted transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 
 /**
  * Window bar for a page that lives in its own window. Drag region is dropped while locked,
@@ -115,11 +115,11 @@ export default function PopoutBar({ title, children, actions }: PopoutBarProps) 
   return (
     <div
       data-tauri-drag-region={locked ? undefined : ''}
-      className="h-9 shrink-0 w-full bg-sidebar border-b border-sidebar-line text-body select-none flex items-center justify-between z-30"
+      className="h-11 shrink-0 w-full pr-1.5 text-body select-none flex items-center justify-between z-30"
     >
       <div data-tauri-drag-region={locked ? undefined : ''} className="flex items-center gap-2 h-full pl-3 min-w-0 flex-1">
         <KivoLogo size={16} />
-        {children ?? <span className="text-xs font-semibold text-heading truncate">{title}</span>}
+        {children ?? <span className="text-[13px] font-bold text-heading truncate">{title}</span>}
         {locked && <Lock size={11} strokeWidth={1.75} className="text-dim shrink-0" aria-label="Terkunci" />}
       </div>
 
@@ -139,7 +139,7 @@ export default function PopoutBar({ title, children, actions }: PopoutBarProps) 
           <PanelRight size={13} strokeWidth={1.75} />
         </button>
 
-        <div ref={switcherRef} className="relative h-full">
+        <div ref={switcherRef} className="relative">
           <button type="button" className={btn} onClick={() => setSwitcherOpen((o) => !o)} title="Pindah jendela" aria-label="Pindah jendela" aria-expanded={switcherOpen}>
             <Layers size={13} strokeWidth={1.75} />
           </button>

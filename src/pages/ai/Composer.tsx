@@ -23,14 +23,14 @@ interface Props {
   onCommands: () => void;
   web: boolean;
   onToggleWeb: () => void;
-  /** Model, effort and permission pickers. */
+  /** Assistant, model and effort pickers. */
   pickers: ReactNode;
   /** Context size and automatic summarizing. */
   meter: ReactNode;
 }
 
-const tool =
-  'flex items-center gap-1.5 h-8 px-2 rounded-md text-xs font-semibold text-body hover:text-heading hover:bg-muted cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
+const iconButton =
+  'h-8 w-8 shrink-0 flex items-center justify-center rounded-full text-dim hover:text-heading hover:bg-muted cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 
 export default function Composer(props: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -120,12 +120,12 @@ export default function Composer(props: Props) {
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
-      className={`rounded-xl border bg-card focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 ${dragging ? 'border-primary bg-primary-soft' : 'border-line'}`}
+      className={`rounded-[22px] border bg-input shadow-[0_10px_30px_-22px_rgb(0_0_0/0.45)] focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 ${dragging ? 'border-primary bg-primary-soft' : 'border-line'}`}
     >
       {(props.attachments.length > 0 || busy > 0) && (
-        <div className="flex flex-wrap gap-1.5 px-3 pt-3">
+        <div className="flex flex-wrap gap-1.5 px-4 pt-3">
           {props.attachments.map((a, i) => (
-            <span key={`${a.name}-${i}`} className="flex items-center gap-1.5 h-9 pl-1.5 pr-1 rounded-md bg-muted text-xs font-medium text-heading">
+            <span key={`${a.name}-${i}`} className="flex items-center gap-1.5 h-9 pl-1.5 pr-1 rounded-lg bg-muted text-xs font-medium text-heading">
               {a.image ? (
                 <img src={`data:${a.image.mime};base64,${a.image.data}`} alt={`Pratinjau ${a.name}`} width={28} height={28} className="w-7 h-7 rounded object-cover" />
               ) : (
@@ -144,14 +144,31 @@ export default function Composer(props: Props) {
             </span>
           ))}
           {busy > 0 && (
-            <span className="flex items-center gap-1.5 h-9 px-2.5 rounded-md bg-muted text-xs text-dim" role="status">
+            <span className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-muted text-xs text-dim" role="status">
               <Loader2 size={12} className="motion-safe:animate-spin" aria-hidden="true" /> Menyiapkan lampiran...
             </span>
           )}
         </div>
       )}
 
-      <div className="flex items-end gap-1 px-2 py-2">
+      <textarea
+        ref={props.inputRef}
+        value={props.draft}
+        onChange={(e) => props.onDraft(e.target.value)}
+        onPaste={onPaste}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            props.onSend();
+          }
+        }}
+        rows={Math.min(8, Math.max(1, props.draft.split('\n').length))}
+        placeholder={props.ready ? 'Tulis pesan, tempel gambar, atau ketik / untuk perintah' : 'Hubungkan asisten untuk mulai'}
+        aria-label="Pesan"
+        className="block w-full resize-none bg-transparent px-4 pt-3.5 pb-1.5 text-[15px] text-heading placeholder:text-dim outline-none custom-scrollbar"
+      />
+
+      <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2">
         <input ref={fileRef} type="file" multiple hidden onChange={(e) => void addFiles(Array.from(e.target.files ?? []))} />
         <button
           type="button"
@@ -159,29 +176,31 @@ export default function Composer(props: Props) {
           title="Lampirkan file apa saja: gambar, PDF, Excel, Word, teks, dan lainnya. Bisa juga ditempel (Ctrl+V) atau diseret ke sini."
           disabled={!props.ready}
           onClick={() => fileRef.current?.click()}
-          className="w-9 h-9 shrink-0 flex items-center justify-center rounded-md text-dim hover:text-heading hover:bg-muted cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          className={iconButton}
         >
-          <Paperclip size={18} aria-hidden="true" />
+          <Paperclip size={16} aria-hidden="true" />
         </button>
-        <textarea
-          ref={props.inputRef}
-          value={props.draft}
-          onChange={(e) => props.onDraft(e.target.value)}
-          onPaste={onPaste}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              props.onSend();
-            }
-          }}
-          rows={Math.min(8, Math.max(1, props.draft.split('\n').length))}
-          placeholder={props.ready ? 'Tulis pesan, tempel gambar, atau ketik / untuk perintah' : 'Hubungkan asisten untuk mulai'}
-          aria-label="Pesan"
-          className="flex-1 resize-none bg-transparent px-1 py-2 text-sm text-heading placeholder:text-dim outline-none custom-scrollbar"
-        />
+        <button type="button" className={iconButton} onClick={props.onCommands} aria-label="Perintah" title="Perintah">
+          <SquareSlash size={16} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={props.onToggleWeb}
+          aria-pressed={props.web}
+          title={props.web ? 'AI boleh mencari di internet. Klik untuk mematikan.' : 'AI tidak memakai internet. Klik untuk menyalakan.'}
+          className={`h-8 flex items-center gap-1.5 px-3 rounded-full text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+            props.web ? 'text-primary-text bg-primary-soft' : 'text-dim hover:text-heading hover:bg-muted'
+          }`}
+        >
+          <Globe size={14} aria-hidden="true" /> {props.web ? 'Web' : 'Web mati'}
+        </button>
+        {props.pickers}
+        {/* Kept together so they stay at the right edge when the pickers wrap. */}
+        <div className="ml-auto flex items-center gap-1.5">
+        {props.meter}
         {props.running ? (
-          <button type="button" onClick={props.onStop} className="flex items-center gap-1.5 h-9 px-3 rounded-md bg-muted text-xs font-bold text-heading cursor-pointer hover:bg-muted-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-            <Square size={12} fill="currentColor" aria-hidden="true" /> Hentikan
+          <button type="button" onClick={props.onStop} className="flex items-center gap-1.5 h-9 px-4 rounded-full bg-muted text-xs font-bold text-heading cursor-pointer hover:bg-muted-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <Square size={11} fill="currentColor" aria-hidden="true" /> Hentikan
           </button>
         ) : (
           <button
@@ -192,26 +211,10 @@ export default function Composer(props: Props) {
             title="Kirim (Enter)"
             className="w-9 h-9 shrink-0 flex items-center justify-center rounded-full bg-primary text-white hover:bg-primary-hover cursor-pointer disabled:bg-muted disabled:text-dim disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-card"
           >
-            {props.sending ? <Loader2 size={17} className="motion-safe:animate-spin" aria-hidden="true" /> : <SendHorizontal size={17} aria-hidden="true" />}
+            {props.sending ? <Loader2 size={15} className="motion-safe:animate-spin" aria-hidden="true" /> : <SendHorizontal size={15} aria-hidden="true" />}
           </button>
         )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 border-t border-line">
-        <button type="button" className={tool} onClick={props.onCommands}>
-          <SquareSlash size={14} aria-hidden="true" /> Perintah
-        </button>
-        <button
-          type="button"
-          onClick={props.onToggleWeb}
-          aria-pressed={props.web}
-          className={`${tool} ${props.web ? '!text-primary-text bg-primary-soft' : ''}`}
-        >
-          <Globe size={14} aria-hidden="true" /> Internet {props.web ? 'aktif' : 'mati'}
-        </button>
-        <span className="flex-1" />
-        {props.meter}
-        <div className="basis-full flex flex-wrap gap-1.5 pt-1">{props.pickers}</div>
+        </div>
       </div>
     </div>
   );

@@ -48,20 +48,18 @@ export default function ContextMeter({ tokens, compactAt, onCompactAt, onCompact
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={enabled ? 'Ringkas otomatis saat konteks penuh' : 'Ringkas otomatis mati'}
-        className="flex items-center gap-2 h-8 px-2 rounded-md text-xs text-body hover:text-heading hover:bg-muted cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        aria-label={`Konteks ${short(tokens ?? 0)}${enabled ? ` dari ${short(compactAt)} token` : ', ringkas otomatis mati'}`}
+        title={enabled ? 'Konteks chat. Diringkas otomatis saat penuh.' : 'Konteks chat. Ringkas otomatis mati.'}
+        className="flex items-center gap-2 h-8 px-2.5 rounded-full text-xs text-body hover:text-heading hover:bg-muted cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       >
-        <span className="w-14 h-1.5 rounded-sm bg-muted-hover overflow-hidden" aria-hidden="true">
+        <span className="w-8 h-1.5 rounded-sm bg-muted-hover overflow-hidden" aria-hidden="true">
           <span className={`block h-full ${close ? 'bg-warning' : 'bg-primary'}`} style={{ width: `${Math.max(share, tokens ? 0.03 : 0) * 100}%` }} />
         </span>
-        <span className="tnum">
-          Konteks {tokens ? short(tokens) : tokens === null ? '0' : '-'}
-          {enabled ? ` / ${short(compactAt)}` : ' (ringkas otomatis mati)'}
-        </span>
+        <span className="tnum whitespace-nowrap">{tokens ? short(tokens) : tokens === null ? '0' : '-'}</span>
       </button>
 
       {open && (
-        <div role="dialog" aria-label="Ringkas otomatis" className="absolute bottom-full right-0 mb-2 w-72 bg-elevated border border-line rounded-lg shadow-lg p-3 z-30 space-y-3">
+        <div role="dialog" aria-label="Ringkas otomatis" className="absolute bottom-full right-0 mb-2 w-72 bg-elevated border border-line rounded-xl shadow-lg p-3.5 z-30 space-y-3">
           <p className="text-xs text-body">
             Saat percakapan mencapai batas ini, AI meringkasnya dulu lalu lanjut di percakapan baru. Isi chat di layar tetap utuh.
           </p>

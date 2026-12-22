@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import Sidebar from './components/layout/Sidebar';
-import Topbar from './components/layout/Topbar';
+import AppHeader from './components/layout/AppHeader';
+import BottomIsland from './components/layout/BottomIsland';
+import ReportsModal from './pages/ai/ReportsModal';
+import { listReports } from './lib/agent';
 import PopoutBar from './components/layout/PopoutBar';
 import { getPopoutPage, openPageWindow } from './lib/windowManager';
 
@@ -101,7 +103,7 @@ function MainContent({
         <div className="bg-card border border-line rounded-xl p-10 text-center h-full flex flex-col items-center justify-center gap-2">
           <Package size={28} className="text-dim" />
           <h3 className="text-base font-bold text-heading">Halaman tidak ditemukan</h3>
-          <p className="text-xs text-dim">Pilih menu di sidebar untuk melanjutkan.</p>
+          <p className="text-xs text-dim">Pilih menu di bagian bawah untuk melanjutkan.</p>
         </div>
       );
   }
@@ -159,17 +161,19 @@ export default function App() {
   const [showSetupWizard, setShowSetupWizard] = useState(false);
 
   const { zoom, zoomIn, zoomOut, reset } = useZoomStore();
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
-    return localStorage.getItem('kivo_sidebar_collapsed') === 'true';
-  });
-
-  const toggleSidebar = useCallback(() => {
-    setIsSidebarCollapsed(prev => {
-      const next = !prev;
-      localStorage.setItem('kivo_sidebar_collapsed', String(next));
-      return next;
-    });
-  }, []);
+  // "Lapor masalah": anyone can send one, the owner also reads them and sees how many are open.
+  const isOwner = ['owner', 'sysadmin'].includes(user?.role?.toLowerCase() ?? '');
+  const [showReports, setShowReports] = useState(false);
+  const [openReports, setOpenReports] = useState(0);
+  useEffect(() => {
+    if (!token || !isOwner) {
+      setOpenReports(0);
+      return;
+    }
+    listReports(token)
+      .then((list) => setOpenReports(Array.isArray(list) ? list.filter((r) => r.status === 'open').length : 0))
+      .catch(() => {});
+  }, [token, isOwner, showReports, activeMenu]);
 
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -199,13 +203,6 @@ export default function App() {
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, []);
-
-  // Auto-collapse sidebar on tablet screens (< 1024px)
-  useEffect(() => {
-    if (window.innerWidth < 1024) {
-      setIsSidebarCollapsed(true);
-    }
   }, []);
 
   // Android app: Scan QR (MobileConnect) is the default start screen whenever not connected/logged in.
@@ -281,9 +278,6 @@ export default function App() {
         } else if (e.key === '0') {
           e.preventDefault();
           reset();
-        } else if (e.key.toLowerCase() === 'b') {
-          e.preventDefault();
-          toggleSidebar();
         }
       }
 
@@ -295,7 +289,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [zoomIn, zoomOut, reset, toggleSidebar]);
+  }, [zoomIn, zoomOut, reset]);
 
   useEffect(() => {
     const verifySession = async () => {
@@ -496,32 +490,26 @@ export default function App() {
   }
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-background">
+    <div className="app-canvas flex flex-col h-[100dvh] w-full overflow-hidden bg-background">
       {!isMobilePlatform() && (
         <ContextMenu
           openPage={POPOUT_PAGE ? undefined : { id: activeMenu, title: MOBILE_TITLES[activeMenu] ?? activeMenu }}
         />
       )}
-      {/* Unified Desktop TitleBar + Topbar (hidden on mobile < 768px) */}
-      {!POPOUT_PAGE && <Topbar
-        activeMenu={activeMenu}
-        setActiveMenu={setActiveMenu}
-        onOpenAIChat={openAI}
-        onOpenHostQr={() => setIsHostQrOpen(true)}
-        isSidebarCollapsed={isSidebarCollapsed}
-        onToggleSidebar={toggleSidebar}
-      />}
+      {/* One header for the whole desktop layout (hidden on phones, < 768px) */}
+      {!POPOUT_PAGE && (
+        <AppHeader
+          activeMenu={activeMenu}
+          onOpenAIChat={openAI}
+          onOpenHostQr={() => setIsHostQrOpen(true)}
+          onOpenReports={() => setShowReports(true)}
+          openReports={openReports}
+        />
+      )}
       {/* The AI window puts its header inside the window bar, so it draws the bar itself. */}
       {POPOUT_PAGE && POPOUT_PAGE !== 'ai' && <PopoutBar title={MOBILE_TITLES[POPOUT_PAGE] ?? POPOUT_PAGE} />}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {!POPOUT_PAGE && <Sidebar
-          activeMenu={activeMenu}
-          setActiveMenu={setActiveMenu}
-          onOpenAIChat={openAI}
-          isCollapsed={isSidebarCollapsed}
-          onToggleCollapse={toggleSidebar}
-        />}
-        <main className="flex-1 flex flex-col h-full min-h-0 min-w-0 relative overflow-hidden bg-background">
+        <main className="flex-1 flex flex-col h-full min-h-0 min-w-0 relative overflow-hidden">
           {/* Phone-only top bar (< 768px). The cashier screen has its own header, so it is skipped there. */}
           {activeMenu !== 'pos' && !POPOUT_PAGE && (
             <MobileAppBar
@@ -531,7 +519,7 @@ export default function App() {
               onChangeHost={isMobileTauri() ? () => setIsSwitchHostOpen(true) : undefined}
             />
           )}
-          <div className={`flex-1 min-h-0 min-w-0 overflow-hidden relative flex flex-col ${activeMenu === 'pos' || activeMenu === 'ai' ? 'p-0' : 'p-2.5 sm:p-3.5 md:p-4 lg:p-5'}`}>
+          <div className={`flex-1 min-h-0 min-w-0 overflow-hidden relative flex flex-col ${activeMenu === 'pos' || activeMenu === 'ai' ? 'p-0' : 'p-2.5 md:p-3'}`}>
             <MainContent
               activeMenu={activeMenu}
               setActiveMenu={setActiveMenu}
@@ -579,8 +567,10 @@ export default function App() {
             onOpenHostQr={() => setIsHostQrOpen(true)}
             onOpenAIChat={openAI}
             onChangeHost={isMobileTauri() ? () => setIsSwitchHostOpen(true) : undefined}
+            onOpenReports={() => setShowReports(true)}
             onLogout={handleLogout}
           />
+          {showReports && <ReportsModal token={token} owner={isOwner} onClose={() => setShowReports(false)} />}
 
           <HostQrModal
             isOpen={isHostQrOpen}
@@ -590,6 +580,9 @@ export default function App() {
           {updatePrompt}
         </main>
       </div>
+      {!POPOUT_PAGE && !isMobilePlatform() && (
+        <BottomIsland activeMenu={activeMenu} setActiveMenu={setActiveMenu} onOpenAIChat={openAI} />
+      )}
     </div>
   );
 }

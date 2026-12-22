@@ -20,6 +20,8 @@ export interface SelectProps {
   /** Panel alignment when wider than trigger */
   align?: 'left' | 'right';
   size?: 'sm' | 'md';
+  /** A quiet rounded pill, for toolbars such as the chat composer. */
+  pill?: boolean;
   ariaLabel?: string;
   required?: boolean;
   name?: string;
@@ -59,6 +61,7 @@ export default function Select({
   className = '',
   align = 'left',
   size = 'md',
+  pill = false,
   ariaLabel,
 }: SelectProps) {
   const opts = options ?? optionsFromChildren(children);
@@ -212,7 +215,9 @@ export default function Select({
         aria-label={ariaLabel}
         disabled={disabled}
         onClick={() => (open ? setOpen(false) : openPanel())}
-        className={`${triggerBase} w-full flex items-center justify-between gap-2 rounded-lg border border-line bg-input text-heading font-medium text-left cursor-pointer transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/25 disabled:opacity-50 disabled:cursor-not-allowed ${
+        className={`${triggerBase} w-full flex items-center justify-between gap-2 border ${
+          pill ? 'rounded-full border-transparent bg-muted' : 'rounded-lg border-line bg-input'
+        } text-heading font-medium text-left cursor-pointer transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/25 disabled:opacity-50 disabled:cursor-not-allowed ${
           open ? 'border-primary ring-2 ring-primary/20' : ''
         }`}
       >

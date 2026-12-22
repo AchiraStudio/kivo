@@ -1,7 +1,8 @@
-// The conversation: your messages on the right, the assistant's on the left, like a chat app.
+// The conversation: your messages in a bubble on the right, the assistant's as plain text.
 // While an answer is coming, a status line says what it is doing; its arrow lists the tools used.
+// A report the assistant files for the developers gets its own card.
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Ban, Check, ChevronDown, Copy, Database, Globe, ImageOff, Loader2, Paperclip, Terminal, X } from 'lucide-react';
+import { AlertCircle, Ban, Check, ChevronDown, Copy, Database, Flag, Globe, ImageOff, Loader2, Paperclip, RotateCcw, Terminal, X } from 'lucide-react';
 import Markdown from '../../components/ai/Markdown';
 import Modal from '../../components/ui/Modal';
 import { toast } from '../../components/ui/Toast';
@@ -13,6 +14,9 @@ type Phase = 'waiting' | 'thinking' | 'analyzing' | 'writing';
 
 const WEB_TOOLS = ['WebSearch', 'web_search', 'search_web'];
 const PAGE_TOOLS = ['WebFetch', 'read_url_content'];
+const REPORT_TOOL = 'mcp__kivo__report_issue';
+
+const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary';
 
 // Database = store data, Globe = the internet, Terminal = everything else the assistant runs.
 function describeTool(name: string) {
@@ -32,7 +36,7 @@ const PHASE_LABEL: Record<Phase, string> = {
 };
 
 /** What the user typed. Chats saved before 1.9.7 also stored the note Kivo adds for the assistant. */
-const typedText = (parts: Part[]) =>
+export const typedText = (parts: Part[]) =>
   parts.map((p) => (p.type === 'text' ? p.text : '')).join('').split('\n\n(The user attached files from their PC.')[0];
 
 /** What the assistant is doing right now, from what it has produced so far. */
@@ -67,27 +71,20 @@ function useElapsed(since: string | undefined, active: boolean): number | null {
   return active && !isNaN(start) ? Math.max(0, Math.round((now - start) / 1000)) : null;
 }
 
-// Three dots that pulse one after the other. They only mean "still working", so they stop for reduced motion.
-function Dots() {
-  return (
-    <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-      {[0, 1, 2].map((i) => (
-        <span key={i} className="w-1 h-1 rounded-full bg-primary motion-safe:animate-pulse" style={{ animationDelay: `${i * 200}ms` }} />
-      ))}
-    </span>
-  );
-}
+const Spinner = ({ label }: { label?: string }) => (
+  <Loader2 size={12} className="shrink-0 motion-safe:animate-spin text-primary" aria-label={label} aria-hidden={label ? undefined : true} />
+);
 
 function ToolRow({ part }: { part: ToolPart }) {
   const { icon: Icon, label } = describeTool(part.name);
   return (
-    <li className="flex items-center gap-2 text-xs min-w-0 py-1">
+    <li className="flex items-center gap-2 text-xs min-w-0 py-1.5">
       <Icon size={13} strokeWidth={1.75} className="shrink-0 text-dim" aria-hidden="true" />
       <span className="shrink-0 font-medium text-body">{label}</span>
       <span className="truncate min-w-0 text-dim" title={part.detail}>{part.detail}</span>
       <span className="ml-auto shrink-0 pl-2">
         {part.status === 'running' ? (
-          <Loader2 size={12} className="motion-safe:animate-spin text-primary" aria-label="Berjalan" />
+          <Spinner label="Berjalan" />
         ) : part.status === 'done' ? (
           <Check size={12} className="text-success" aria-label="Selesai" />
         ) : part.status === 'denied' ? (
@@ -105,51 +102,76 @@ function Activity({ message, running }: { message: Message; running: boolean }) 
   const [open, setOpen] = useState(false);
   // Chats saved before 1.9.6 also hold Antigravity reading its own tool descriptions: not worth showing.
   const tools = message.parts.filter(
-    (p): p is ToolPart => p.type === 'tool' && !(p.name === 'read_file' && p.status !== 'error' && /antigravity-cli[\\/]+mcp[\\/]/.test(p.detail)),
+    (p): p is ToolPart =>
+      p.type === 'tool' && p.name !== REPORT_TOOL && !(p.name === 'read_file' && p.status !== 'error' && /antigravity-cli[\\/]+mcp[\\/]/.test(p.detail)),
   );
   const seconds = useElapsed(message.at, running);
   if (!running && tools.length === 0) return null;
 
-  const phase = phaseOf(message.parts);
   const current = tools.filter((t) => t.status === 'running').pop();
   const failed = tools.filter((t) => t.status === 'error').length;
   const denied = tools.filter((t) => t.status === 'denied').length;
-  const label = running
-    ? PHASE_LABEL[phase]
-    : failed
-      ? `${failed} langkah gagal`
-      : denied ? `Selesai, ${denied} ditolak` : 'Selesai';
+  const extra = [failed ? `${failed} gagal` : '', denied ? `${denied} ditolak` : ''].filter(Boolean).join(', ');
   const count = tools.length ? `${tools.length} langkah` : '';
 
   return (
-    <div className={tools.length || running ? 'mb-2' : ''}>
+    <div>
       <button
         type="button"
-        onClick={() => tools.length > 0 && setOpen((v) => !v)}
+        onClick={() => setOpen((v) => !v)}
         aria-expanded={tools.length > 0 ? open : undefined}
-        aria-label={tools.length > 0 ? `${label}. ${open ? 'Sembunyikan' : 'Lihat'} langkah yang dikerjakan` : undefined}
         disabled={tools.length === 0}
-        className="w-full flex items-center gap-2 min-h-7 text-left text-xs rounded-md px-1 -mx-1 hover:bg-muted disabled:hover:bg-transparent cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className={`inline-flex max-w-full items-center gap-2 h-7 px-3 rounded-full bg-muted text-xs text-dim cursor-pointer disabled:cursor-default enabled:hover:bg-muted-hover ${focusRing}`}
       >
-        {running ? <Dots /> : <Check size={12} className={failed ? 'text-warning' : 'text-success'} aria-hidden="true" />}
-        <span role="status" aria-live="polite" className="font-semibold text-heading">{label}</span>
-        {running && current && (
-          <span className="truncate min-w-0 text-dim">{describeTool(current.name).label}</span>
-        )}
-        <span className="ml-auto shrink-0 flex items-center gap-2 text-dim tnum">
-          {seconds !== null && seconds > 0 && <span aria-hidden="true">{seconds} dtk</span>}
-          {count && <span>{count}</span>}
-          {tools.length > 0 && (
-            <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
-          )}
+        {running ? <Spinner /> : <Check size={12} className={failed ? 'text-warning' : 'text-success'} aria-hidden="true" />}
+        <span role="status" aria-live="polite" className="font-semibold text-heading whitespace-nowrap">
+          {running ? PHASE_LABEL[phaseOf(message.parts)] : count}
         </span>
+        {running && current && <span className="truncate min-w-0">{describeTool(current.name).label}</span>}
+        {running && seconds !== null && seconds > 0 && <span className="tnum whitespace-nowrap" aria-hidden="true">{seconds} dtk</span>}
+        {running && count && <span className="whitespace-nowrap">{count}</span>}
+        {!running && extra && <span className="whitespace-nowrap">{extra}</span>}
+        {tools.length > 0 && (
+          <ChevronDown size={13} aria-hidden="true" className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
+        )}
       </button>
       {open && tools.length > 0 && (
-        <ul className="mt-1 pl-1 border-t border-line pt-1" aria-label="Langkah yang dikerjakan">
+        <ul className="mt-1.5 divide-y divide-line border-y border-line px-1" aria-label="Langkah yang dikerjakan">
           {tools.map((t) => (
             <ToolRow key={t.id} part={t} />
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/** The report's title. Chats saved before 2.0 kept the whole call as JSON, possibly cut short. */
+function reportTitle(detail: string): string {
+  if (!detail.startsWith('{')) return detail;
+  return /"title"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(detail)?.[1] ?? '';
+}
+
+/** A report the assistant filed for the people who make Kivo. */
+function ReportCard({ part, onOpen }: { part: ToolPart; onOpen?: () => void }) {
+  const failed = part.status === 'error' || part.status === 'denied';
+  return (
+    <div className="flex items-center gap-3 max-w-md rounded-xl bg-muted px-3 py-2.5">
+      <span className={`w-8 h-8 shrink-0 flex items-center justify-center rounded-full ${failed ? 'bg-danger-soft text-danger' : 'bg-card text-primary'}`}>
+        {part.status === 'running' ? <Spinner /> : <Flag size={14} strokeWidth={1.75} aria-hidden="true" />}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[11px] text-dim" role="status">
+          {part.status === 'running' ? 'Mencatat laporan...' : failed ? 'Laporan gagal dicatat' : 'Dilaporkan untuk pengembang'}
+        </span>
+        <span className="block text-xs font-semibold text-heading truncate" title={reportTitle(part.detail)}>
+          {reportTitle(part.detail) || 'Laporan'}
+        </span>
+      </span>
+      {onOpen && part.status === 'done' && (
+        <button type="button" onClick={onOpen} className={`shrink-0 h-8 px-3 rounded-full text-xs font-bold text-primary-text hover:bg-card cursor-pointer ${focusRing}`}>
+          Lihat
+        </button>
       )}
     </div>
   );
@@ -178,14 +200,14 @@ function Picture({ sessionId, part }: { sessionId: string; part: ImagePart }) {
       </span>
     );
   }
-  if (!src) return <span className="block h-24 w-32 rounded-md bg-muted motion-safe:animate-pulse" aria-label="Memuat gambar" role="img" />;
+  if (!src) return <span className="block h-24 w-32 rounded-md bg-muted" aria-label="Memuat gambar" role="img" />;
   return (
     <>
       <button
         type="button"
         onClick={() => setLarge(true)}
         aria-label={`Perbesar gambar ${part.name}`}
-        className="block rounded-md overflow-hidden cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className={`block rounded-md overflow-hidden cursor-zoom-in ${focusRing}`}
       >
         <img src={src} alt={part.name} className="max-h-48 max-w-full object-cover" />
       </button>
@@ -202,8 +224,8 @@ function Notice({ children, tone = 'plain' }: { children: React.ReactNode; tone?
   return (
     <div className="flex justify-center">
       <p
-        className={`max-w-[80%] text-center text-xs rounded-md px-3 py-1.5 border select-text ${
-          tone === 'error' ? 'bg-danger-soft text-danger-text border-transparent' : 'bg-card text-dim border-line'
+        className={`max-w-[80%] text-center text-xs rounded-xl px-3.5 py-1.5 select-text ${
+          tone === 'error' ? 'bg-danger-soft text-danger-text' : 'bg-muted text-dim'
         }`}
       >
         {children}
@@ -212,49 +234,76 @@ function Notice({ children, tone = 'plain' }: { children: React.ReactNode; tone?
   );
 }
 
-function AssistantBubble({ message, running }: { message: Message; running: boolean }) {
+interface AnswerProps {
+  message: Message;
+  running: boolean;
+  onReport: () => void;
+  onOpenReports?: () => void;
+  /** Only on the newest answer: put your message back in the box to send it again. */
+  onRetry?: () => void;
+}
+
+const action = `flex items-center gap-1 h-7 px-2.5 rounded-full text-xs font-semibold text-dim hover:text-heading hover:bg-muted cursor-pointer ${focusRing}`;
+
+function Answer({ message, running, onReport, onOpenReports, onRetry }: AnswerProps) {
   const text = message.parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n\n');
   const errors = message.parts.filter((p): p is Extract<Part, { type: 'error' }> => p.type === 'error');
-  const time = running ? '' : clock(message.at);
+  const reports = message.parts.filter((p): p is ToolPart => p.type === 'tool' && p.name === REPORT_TOOL);
 
   return (
-    <div className="flex justify-start group">
-      <div className="max-w-[85%] min-w-0 bg-card border border-line rounded-lg rounded-tl-sm px-3 py-2 text-sm text-heading select-text">
-        <Activity message={message} running={running} />
-        {message.parts.map((p, n) =>
-          p.type === 'text' ? <Markdown key={n} text={p.text} /> : null,
-        )}
-        {errors.map((p, n) => (
-          <div key={n} className="flex gap-2 items-start text-xs bg-danger-soft text-danger-text rounded-md px-2.5 py-2 mt-1.5">
-            <AlertCircle size={14} className="shrink-0 mt-px" aria-hidden="true" />
-            <span className="whitespace-pre-wrap break-words min-w-0">{p.text}</span>
-          </div>
-        ))}
-        {(time || text) && !running && (
-          <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] text-dim tnum">
-            {text && (
-              <button
-                type="button"
-                aria-label="Salin jawaban"
-                title="Salin jawaban"
-                onClick={() => {
-                  navigator.clipboard.writeText(text);
-                  toast.success('Jawaban disalin');
-                }}
-                className="p-1 rounded text-dim hover:text-heading hover:bg-muted cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                <Copy size={12} aria-hidden="true" />
-              </button>
-            )}
-            {time}
-          </div>
-        )}
-      </div>
+    <div className="min-w-0 space-y-2.5 text-heading select-text">
+      <Activity message={message} running={running} />
+      {message.parts.map((p, n) => (p.type === 'text' && p.text.trim() ? <Markdown key={n} text={p.text} /> : null))}
+      {reports.map((p) => (
+        <ReportCard key={p.id} part={p} onOpen={onOpenReports} />
+      ))}
+      {errors.map((p, n) => (
+        <div key={n} className="flex gap-2 items-start text-[13px] bg-danger-soft text-danger-text rounded-xl px-3.5 py-2.5">
+          <AlertCircle size={14} className="shrink-0 mt-px" aria-hidden="true" />
+          <span className="whitespace-pre-wrap break-words min-w-0">{p.text}</span>
+        </div>
+      ))}
+      {!running && (
+        <div className="flex flex-wrap items-center gap-0.5 -ml-2.5 select-none">
+          {text && (
+            <button
+              type="button"
+              className={action}
+              onClick={() => {
+                navigator.clipboard.writeText(text);
+                toast.success('Jawaban disalin');
+              }}
+            >
+              <Copy size={12} aria-hidden="true" /> Salin
+            </button>
+          )}
+          {onRetry && errors.length > 0 && (
+            <button type="button" className={action} onClick={onRetry} title="Taruh pesan tadi di kotak pesan lagi">
+              <RotateCcw size={12} aria-hidden="true" /> Coba lagi
+            </button>
+          )}
+          <button type="button" className={action} onClick={onReport} title="Laporkan jawaban ini ke pengembang Kivo">
+            <Flag size={12} aria-hidden="true" /> Laporkan
+          </button>
+          <span className="ml-1 text-[11px] text-dim tnum">{clock(message.at)}</span>
+        </div>
+      )}
     </div>
   );
 }
 
-export default function ChatMessages({ sessionId, messages, running }: { sessionId: string; messages: Message[]; running: boolean }) {
+interface Props {
+  sessionId: string;
+  messages: Message[];
+  running: boolean;
+  /** The answer at this position is wrong or broken. */
+  onReport: (index: number) => void;
+  /** Only when this user may read reports. */
+  onOpenReports?: () => void;
+  onRetry: (text: string) => void;
+}
+
+export default function ChatMessages({ sessionId, messages, running, onReport, onOpenReports, onRetry }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [away, setAway] = useState(false);
@@ -279,25 +328,26 @@ export default function ChatMessages({ sessionId, messages, running }: { session
         }}
         className="flex-1 min-h-0 overflow-y-auto custom-scrollbar"
       >
-        <div className="max-w-3xl mx-auto px-5 py-4 space-y-1.5 text-sm">
+        <div className="max-w-3xl mx-auto px-4 py-5 space-y-4 text-[15px]">
           {messages.map((m, i) => {
             const day = dayLabel(m.at);
             const separator = day && day !== shownDay ? day : '';
             if (day) shownDay = day;
             const live = running && i === lastIndex;
-            const previous = messages[i - 1];
-            const gap = previous && previous.role !== m.role ? 'pt-2' : '';
+            // Retrying only brings the text back, so it is not offered for a message that had attachments.
+            const before = messages[i - 1];
+            const asked = before?.role === 'user' && !before.parts.some((p) => p.type === 'image' || p.type === 'file') ? typedText(before.parts) : '';
             return (
-              <div key={i} className={gap}>
+              <div key={i}>
                 {separator && (
-                  <div className="flex justify-center py-2">
-                    <span className="text-[11px] font-semibold text-dim bg-card border border-line rounded-md px-2.5 py-1">{separator}</span>
-                  </div>
+                  <p className="flex items-center gap-3 pb-4 text-[11px] font-semibold text-dim before:flex-1 before:border-t before:border-line after:flex-1 after:border-t after:border-line">
+                    {separator}
+                  </p>
                 )}
                 {m.compact ? (
                   live ? (
                     <Notice>
-                      <span className="inline-flex items-center gap-2"><Dots /> Meringkas percakapan agar konteks muat kembali</span>
+                      <span className="inline-flex items-center gap-2"><Spinner /> Meringkas percakapan agar konteks muat kembali</span>
                     </Notice>
                   ) : (
                     m.parts.map((p, n) =>
@@ -306,7 +356,7 @@ export default function ChatMessages({ sessionId, messages, running }: { session
                   )
                 ) : m.role === 'user' ? (
                   <div className="flex justify-end">
-                    <div className="max-w-[80%] min-w-0 bg-primary-soft text-heading rounded-lg rounded-tr-sm px-3 py-2 select-text">
+                    <div className="max-w-[80%] min-w-0 bg-primary-soft text-heading rounded-[20px] rounded-br-md px-4 py-2.5 leading-relaxed select-text" title={clock(m.at)}>
                       {m.parts.some((p) => p.type === 'image') && (
                         <div className="flex flex-wrap gap-1.5 mb-1.5">
                           {m.parts.map((p, n) => (p.type === 'image' ? <Picture key={n} sessionId={sessionId} part={p} /> : null))}
@@ -316,19 +366,24 @@ export default function ChatMessages({ sessionId, messages, running }: { session
                         <div className="flex flex-wrap gap-1.5 mb-1.5">
                           {m.parts.map((p, n) =>
                             p.type === 'file' ? (
-                              <span key={n} className="flex items-center gap-1.5 h-8 px-2 rounded-md bg-card/70 border border-line text-xs font-medium text-heading">
+                              <span key={n} className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-card text-xs font-medium text-heading">
                                 <Paperclip size={12} aria-hidden="true" /> <span className="max-w-48 truncate">{p.name}</span>
                               </span>
                             ) : null,
                           )}
                         </div>
                       )}
-                      <p className="whitespace-pre-wrap break-words">{typedText(m.parts)}</p>
-                      {clock(m.at) && <p className="mt-0.5 text-right text-[11px] text-dim tnum">{clock(m.at)}</p>}
+                      <p className="whitespace-pre-wrap break-words text-heading">{typedText(m.parts)}</p>
                     </div>
                   </div>
                 ) : (
-                  <AssistantBubble message={m} running={live} />
+                  <Answer
+                    message={m}
+                    running={live}
+                    onReport={() => onReport(i)}
+                    onOpenReports={onOpenReports}
+                    onRetry={i === lastIndex && asked ? () => onRetry(asked) : undefined}
+                  />
                 )}
               </div>
             );
@@ -344,7 +399,7 @@ export default function ChatMessages({ sessionId, messages, running }: { session
             stick.current = true;
             setAway(false);
           }}
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 h-8 px-3 rounded-md bg-card border border-line shadow-md text-xs font-semibold text-heading cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          className={`absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 h-9 px-4 rounded-full bg-elevated border border-line shadow-md text-xs font-semibold text-heading cursor-pointer hover:bg-muted ${focusRing}`}
         >
           <ChevronDown size={14} aria-hidden="true" /> {running ? 'Lihat jawaban terbaru' : 'Ke pesan terbaru'}
         </button>

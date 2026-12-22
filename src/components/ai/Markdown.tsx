@@ -32,7 +32,7 @@ function inline(text: string): ReactNode[] {
     const [whole, code, bold, italic, label, url, bare] = m;
     if (code) {
       out.push(
-        <code key={at} className="font-mono text-[0.92em] bg-muted border border-line rounded px-1 py-px">
+        <code key={at} className="font-mono text-[0.9em] bg-muted rounded px-1.5 py-px">
           {code.slice(1, -1)}
         </code>,
       );
@@ -50,7 +50,7 @@ function CodeBlock({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="relative group">
-      <pre className="bg-muted border border-line rounded-lg p-3 text-xs font-mono overflow-x-auto custom-scrollbar select-text">
+      <pre className="bg-muted rounded-xl px-4 py-3 text-xs font-mono overflow-x-auto custom-scrollbar select-text">
         {code}
       </pre>
       <button
@@ -92,15 +92,15 @@ export default function Markdown({ text }: { text: string }) {
       const rows: string[][] = [];
       for (i += 2; i < lines.length && lines[i].trim().startsWith('|'); i++) rows.push(cells(lines[i]));
       blocks.push(
-        <div key={key} className="overflow-x-auto custom-scrollbar border border-line rounded-lg">
-          <table className="w-full text-xs text-left tnum">
-            <thead className="bg-muted text-heading">
-              <tr>{head.map((c, n) => <th key={n} className="px-2.5 py-1.5 font-semibold">{inline(c)}</th>)}</tr>
+        <div key={key} className="overflow-x-auto custom-scrollbar border-y border-line">
+          <table className="w-full text-[13px] text-left tnum">
+            <thead className="text-xs text-dim border-b border-line">
+              <tr>{head.map((c, n) => <th key={n} className="px-2 py-2 font-semibold">{inline(c)}</th>)}</tr>
             </thead>
             <tbody>
               {rows.map((r, n) => (
-                <tr key={n} className="border-t border-line">
-                  {r.map((c, j) => <td key={j} className="px-2.5 py-1.5 align-top">{inline(c)}</td>)}
+                <tr key={n} className="border-t border-line first:border-t-0">
+                  {r.map((c, j) => <td key={j} className="px-2 py-2 align-top">{inline(c)}</td>)}
                 </tr>
               ))}
             </tbody>
