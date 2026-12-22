@@ -11,6 +11,24 @@ pub struct ImportResult {
     pub errors: Vec<String>,
 }
 
+/// The selling price from an import row. A row without one only fills in a price that does not
+/// exist yet (at cost, so the item is not sold for nothing); it never replaces a price the shop set.
+async fn import_selling_price(pool: &sqlx::SqlitePool, item_id: &str, unit_id: &str, selling: f64, cost: f64) {
+    let (price, on_conflict) = if selling > 0.0 {
+        (selling, "DO UPDATE SET price = excluded.price")
+    } else {
+        (cost, "DO NOTHING")
+    };
+    if price > 0.0 {
+        let sql = format!(
+            "INSERT INTO item_prices (id, item_id, unit_id, customer_tier, price) VALUES (?, ?, ?, 'regular', ?)
+             ON CONFLICT(item_id, unit_id, customer_tier) {on_conflict}"
+        );
+        let _ = sqlx::query(&sql).bind(Uuid::new_v4().to_string()).bind(item_id).bind(unit_id).bind(price)
+            .execute(pool).await;
+    }
+}
+
 #[tauri::command]
 pub async fn import_items_excel(
     file_path: String,
@@ -223,7 +241,7 @@ pub async fn import_items_excel(
 
             let item_id = if let Some(r) = item_res {
                 let _ = sqlx::query(
-                    "UPDATE items SET name = ?, barcode = ?, generic_name = ?, category_id = ?, brand_id = ?, cost_price = ?, rack_location = ?, item_type = ?, notes = ? WHERE id = ?"
+                    "UPDATE items SET name = ?, barcode = ?, generic_name = ?, category_id = ?, brand_id = ?, cost_price = COALESCE(NULLIF(?, 0), cost_price), rack_location = ?, item_type = ?, notes = ? WHERE id = ?"
                 ).bind(&name).bind(&barcode).bind(&jenis).bind(&category_id).bind(&brand_id).bind(harga_pokok).bind(&rak).bind(&tipe_item).bind(&notes).bind(r.get::<String, _>("id"))
                 .execute(&state.db_pool).await;
                 r.get::<String, _>("id")
@@ -257,14 +275,7 @@ pub async fn import_items_excel(
             replace_price_tiers(&state.db_pool, &item_id, &unit_id, &tiers).await;
 
             // 7. Default Regular Item Price (Harga Jml 1)
-            let default_price = if harga_1 > 0.0 { harga_1 } else { harga_pokok };
-            if default_price > 0.0 {
-                let _ = sqlx::query(
-                    "INSERT INTO item_prices (id, item_id, unit_id, customer_tier, price) VALUES (?, ?, ?, 'regular', ?)
-                     ON CONFLICT(item_id, unit_id, customer_tier) DO UPDATE SET price = excluded.price"
-                ).bind(Uuid::new_v4().to_string()).bind(&item_id).bind(&unit_id).bind(default_price)
-                .execute(&state.db_pool).await;
-            }
+            import_selling_price(&state.db_pool, &item_id, &unit_id, harga_1, harga_pokok).await;
 
             rows_imported += 1;
         }
@@ -1014,5 +1025,31 @@ mod tier_import_tests {
 
         replace_price_tiers(&pool, "a", "u", &[(5.0, 850.0)]).await;
         assert_eq!(count().await, 1, "a sheet with tiers replaces them");
+    }
+}
+
+#[cfg(test)]
+mod price_tests {
+    #[tokio::test]
+    async fn a_row_without_a_selling_price_never_replaces_one_with_the_cost() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE item_prices (id TEXT, item_id TEXT, unit_id TEXT, customer_tier TEXT, price REAL, UNIQUE(item_id, unit_id, customer_tier))")
+            .execute(&pool).await.unwrap();
+        let price = |item: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, f64>("SELECT price FROM item_prices WHERE item_id = ?").bind(item).fetch_one(&pool).await.unwrap()
+            }
+        };
+
+        super::import_selling_price(&pool, "soap", "pcs", 18000.0, 14400.0).await;
+        super::import_selling_price(&pool, "soap", "pcs", 0.0, 14400.0).await;
+        assert_eq!(price("soap").await, 18000.0, "the shop's price survives a cost-only import");
+
+        super::import_selling_price(&pool, "soap", "pcs", 19000.0, 14400.0).await;
+        assert_eq!(price("soap").await, 19000.0, "a price in the sheet still wins");
+
+        super::import_selling_price(&pool, "new", "pcs", 0.0, 500.0).await;
+        assert_eq!(price("new").await, 500.0, "a new item still gets a price");
     }
 }

@@ -299,10 +299,23 @@ pub async fn create_opname_session(
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let id = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO stock_opnames (id, branch_id, status, notes, created_by) VALUES (?, ?, 'draft', ?, ?)")
-        .bind(&id).bind(&branch_id).bind(&notes).bind(&created_by)
-        .execute(&state.db_pool).await.map_err(|e| e.to_string())?;
+    insert_opname(&state.db_pool, &id, &branch_id, notes.as_deref(), created_by.as_deref()).await?;
     Ok(id)
+}
+
+/// `created_by` must be a user. Callers that are not one (the AI tools) are stored as nobody
+/// instead of failing the FOREIGN KEY check and losing the whole opname.
+async fn insert_opname(
+    pool: &sqlx::SqlitePool,
+    id: &str,
+    branch_id: &str,
+    notes: Option<&str>,
+    created_by: Option<&str>,
+) -> Result<(), String> {
+    sqlx::query("INSERT INTO stock_opnames (id, branch_id, status, notes, created_by) VALUES (?, ?, 'draft', ?, (SELECT id FROM users WHERE id = ?))")
+        .bind(id).bind(branch_id).bind(notes).bind(created_by)
+        .execute(pool).await.map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -387,4 +400,24 @@ pub async fn finalize_opname(
 
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod opname_tests {
+    #[tokio::test]
+    async fn an_opname_from_a_caller_that_is_not_a_user_is_saved() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        for sql in [
+            "PRAGMA foreign_keys = ON",
+            "CREATE TABLE users (id TEXT PRIMARY KEY)",
+            "CREATE TABLE stock_opnames (id TEXT PRIMARY KEY, branch_id TEXT, status TEXT, notes TEXT, created_by TEXT REFERENCES users(id))",
+            "INSERT INTO users VALUES ('ani')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        super::insert_opname(&pool, "1", "b", None, Some("mcp")).await.unwrap();
+        super::insert_opname(&pool, "2", "b", None, Some("ani")).await.unwrap();
+        let by: Vec<Option<String>> = sqlx::query_scalar("SELECT created_by FROM stock_opnames ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert_eq!(by, [None, Some("ani".to_string())]);
+    }
 }
