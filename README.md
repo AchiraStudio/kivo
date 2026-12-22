@@ -1,4 +1,4 @@
-# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v1.9.12)
+# 🚀 Kivo — Modern Multi-Branch POS & ERP Platform (v2.0.0)
 
 <div align="center">
 
@@ -7,7 +7,7 @@
 **Next-Generation Offline-First Point of Sale & Enterprise Resource Planning**  
 *Engineered with Rust, Tauri 2.0, React 19, SQLite, and Supabase Cloud Sync.*
 
-[![Release](https://img.shields.io/badge/version-1.9.12-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
+[![Release](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/AchiraStudio/kivo/releases)
 [![Rust](https://img.shields.io/badge/rust-2021%20edition-orange.svg)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/tauri-v2.0-24C8D8.svg)](https://tauri.app/)
 [![React](https://img.shields.io/badge/react-v19-61DAFB.svg)](https://react.dev/)
@@ -120,16 +120,17 @@ Setelah memperbarui dari versi sebelum 1.9.4, perbarui semua perangkat bersamaan
 ### 5. 🤖 Kivo AI (Claude Code, Codex, Antigravity)
 * **Jendela AI tersendiri:** Tombol AI di title bar membuka jendela chat yang menjalankan CLI agent di PC ini dengan akun Anda sendiri.
 * **Langsung tersambung ke data toko:** Kivo MCP dipasang otomatis, tanpa API key dan tanpa setup manual.
-* **Pilih sendiri:** asisten, model, effort, internet, alat dan perintah.
+* **Pilih sendiri:** asisten, model, effort, dan internet di kotak pesan; alat, perintah, dan pengaturan lain di menu.
+* **Tampilan ringkas (2.0):** satu kolom riwayat per hari, percakapan lebar, dan kartu laporan saat AI melapor.
 * **Perubahan data minta persetujuan:** perubahan lewat alat toko Kivo disetujui dulu oleh Anda. Pemilik bisa mengunci asisten menjadi baca saja.
 * **Riwayat tersimpan:** chat lama bisa dibuka, dicari, diganti nama, dan dilanjutkan.
 * **Kunci oleh pemilik:** model, effort, dan hak ubah data bisa dikunci per pengguna dan per PC.
 * **Ringkas otomatis:** saat percakapan mencapai batas konteks (bawaan 400 ribu token, bisa diubah atau dimatikan di meteran Konteks), AI meringkasnya lalu lanjut di percakapan baru. Berlaku untuk semua CLI. Isi chat di layar tetap utuh.
 * **Lampiran apa saja:** gambar (tempel langsung dengan Ctrl+V, dari clipboard atau link gambar di internet), PDF, Excel, Word, PowerPoint, CSV, teks, dan semua jenis file lain, lewat tombol klip atau diseret ke kotak pesan. File disimpan di PC lalu dibuka asisten lewat alat baca file miliknya sendiri (PDF, Excel, Word, dan PowerPoint dibuatkan salinan teks otomatis), jadi tidak ada batas panjang pesan. Maksimal 10 file (50 MB per file) dan 6 gambar (8 MB per gambar, gambar besar dikecilkan otomatis).
-* **Pemakaian & limit:** sisa limit 5 jam dan mingguan tiap asisten tampil di menu kiri (Claude Code, Antigravity per kelompok model, Codex).
+* **Pemakaian & limit:** sisa limit 5 jam dan mingguan tiap asisten tampil di bar atas dan menu (Claude Code, Antigravity per kelompok model, Codex).
 * **Hemat bawaan:** chat baru memakai model termurah (Haiku, Hydrogen) dengan effort sedang, kecuali pemilik mengunci atau menetapkan bawaan lain.
 * **Kunci model termurah:** di Bawaan & kunci AI ada tombol sekali klik yang mengunci PC atau pengguna ke Haiku (Claude Code) dan Hydrogen (Antigravity) dengan effort sedang dan tinggi saja.
-* **Laporan:** menu Laporan menampung bug, permintaan fitur, dan perbaikan. Asisten AI bisa melapor sendiri lewat alat `report_issue` (dan membaca laporan lewat `list_reports`), Kivo membuat laporan otomatis kalau asisten gagal menjawab, dan pengguna bisa mengirim manual. Siapa pun bisa melapor tanpa akun lewat tautan di halaman masuk. Pemilik membaca, menandai selesai, menyalinnya sebagai Markdown, atau membukanya di GitHub sebagai issue baru (baru terkirim setelah pemilik menekan Submit di sana). Laporan disimpan di PC (folder data aplikasi, `ai/reports`) dan tidak dikirim ke luar.
+* **Laporan:** tombol Lapor menampung bug, permintaan fitur, dan perbaikan. Asisten AI melapor sendiri lewat alat `report_issue` tanpa persetujuan (nama asisten dan error alat terakhir ikut dicatat), dan membaca laporan lewat `list_reports`. Tombol Laporkan di bawah jawaban membuat laporan dari chat itu untuk diperiksa dulu. Kivo juga membuat laporan otomatis kalau asisten gagal menjawab. Siapa pun bisa melapor tanpa akun lewat halaman masuk. Laporan dikirim otomatis ke pengembang lewat email jika build memakai `KIVO_REPORT_URL` (lihat `docs/report-relay`); tanpa itu laporan menunggu di PC. Nama akun Windows di jalur file tidak ikut terkirim.
 * **Tugas harian:** pemilik bisa menjadwalkan perintah untuk asisten pada jam tertentu (misalnya laporan penjualan harian) dan mengirim hasilnya ke email lewat SMTP toko (Gmail butuh sandi aplikasi). Kivo harus terbuka pada jamnya; tugas yang terlewat berjalan saat Kivo dibuka di hari yang sama. Tugas hanya membaca data toko. Sandi SMTP tidak ikut tersalin ke database cadangan atau ekspor.
 * **Impor riwayat:** pemilik bisa membawa chat lama dari Claude Code, Codex, dan Antigravity di PC ini ke riwayat Kivo. Pesan berikutnya melanjutkan percakapan aslinya. Antigravity menyimpan isi chat dalam format tertutup, jadi hanya pesan pertamanya yang tampil.
 * **Status jawaban:** Menunggu, Berpikir, Menganalisis, lalu Menulis. Panah di baris status membuka daftar alat dan perintah yang dipakai.
@@ -390,7 +391,7 @@ kivo/
 │   ├── components/
 │   │   ├── ai/                   # Modal & Widget Kivo AI Chat
 │   │   ├── common/               # HostQrModal, KivoLogo, ConfirmModal
-│   │   ├── layout/               # Sidebar, Topbar, MobileNav, MobileMenuDrawer
+│   │   ├── layout/               # AppHeader, BottomIsland, MobileNav, MobileMenuDrawer
 │   │   └── ui/                   # Modal, Drawer, TabBar, Select, Toast, BarcodeCameraModal
 │   ├── pages/
 │   │   ├── accounting/           # Akuntansi, Jurnal, Laba Rugi, Neraca
