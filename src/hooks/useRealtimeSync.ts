@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { listen } from '../lib/events';
-import { isTauri, isRemoteClient, getHostUrl, hostHeaders } from '../lib/runtime';
+import { isTauri, isRemoteClient, hasConfiguredHost, getHostUrl, hostHeaders } from '../lib/runtime';
 
 const IGNORED_SYNC_TABLES = new Set([
   'calculate_discounts',
@@ -121,8 +121,12 @@ export function useRealtimeSync() {
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
-    window.addEventListener('focus', handleVisibilityOrFocus);
+    // A desktop PC on its own hears about changes through the events above; asking its own LAN server
+    // would only be refused (401) on every focus. There is something to ask when another PC is the host.
+    if (isRemoteClient() || hasConfiguredHost()) {
+      document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.addEventListener('focus', handleVisibilityOrFocus);
+    }
 
     if (isRemoteClient()) {
       pollServer();
