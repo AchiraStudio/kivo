@@ -55,7 +55,7 @@ export default function LaporanPembelian({ onBack }: Props) {
             <thead className="bg-muted/60 border-b border-line text-xs text-dim font-semibold sticky top-0 z-10">
               <tr>
                 <th className="py-3 px-4">Pemasok</th>
-                <th className="py-3 px-4 text-right">Jumlah PO</th>
+                <th className="py-3 px-4 text-right">Jumlah Faktur</th>
                 <th className="py-3 px-4 text-right">Total Pembelian</th>
                 <th className="py-3 px-4 text-right">Sudah Dibayar</th>
                 <th className="py-3 px-4 text-right">Sisa Hutang</th>

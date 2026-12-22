@@ -1050,6 +1050,12 @@ async fn handle_lan_rpc(
             let date_to: String = p.get("dateTo").or_else(|| p.get("date_to")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             crate::commands::reports::get_purchase_summary(branch_id, date_from, date_to, state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
         }
+        "get_supplier_price_comparison" => {
+            let branch_id: String = p.get("branchId").or_else(|| p.get("branch_id")).and_then(|v| v.as_str()).unwrap_or("branch_001").to_string();
+            let date_from: String = p.get("dateFrom").or_else(|| p.get("date_from")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let date_to: String = p.get("dateTo").or_else(|| p.get("date_to")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            crate::commands::reports::get_supplier_price_comparison(branch_id, date_from, date_to, state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
+        }
         "get_customer_report" => {
             let branch_id: String = p.get("branchId").or_else(|| p.get("branch_id")).and_then(|v| v.as_str()).unwrap_or("branch_001").to_string();
             let date_from: String = p.get("dateFrom").or_else(|| p.get("date_from")).and_then(|v| v.as_str()).unwrap_or_default().to_string();

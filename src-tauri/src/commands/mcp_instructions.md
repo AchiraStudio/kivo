@@ -37,6 +37,9 @@ also readable as the resource `kivo://docs/instructions`.
   use your native visual file-reading tool (`Read` / `read_file`) on the same path.
 - Analysis: `get_margin_report`, `get_reorder_suggestions`, `get_dead_stock`,
   `get_abc_analysis`, `get_data_quality_report`, plus the `get_sales_*` / `get_profit_loss` tools.
+- Buying from suppliers: `get_supplier_price_comparison` (who is cheapest per item) and `get_purchase_history`
+  (received invoices line by line). Both include goods received without a PO; `get_purchase_orders` lists
+  only orders, so an empty result there does not mean nothing was bought.
 
 ## Reporting problems to the developers
 - `report_issue` files a `bug`, `feature` or `fix` report. It needs no approval, and works on read-only connections.

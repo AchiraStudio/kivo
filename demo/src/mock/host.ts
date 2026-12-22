@@ -801,6 +801,30 @@ export function installMockHost(): MockHost {
         const rows = db.purchases.filter((x) => x.supplier_id === s.id);
         return { supplier_name: s.name, purchase_count: rows.length, total_amount: rows.reduce((n, x) => n + x.total_amount, 0), paid_amount: rows.reduce((n, x) => n + x._paid, 0) };
       }),
+    get_supplier_price_comparison: () => {
+      const rows = new Map<string, Row>();
+      // Oldest first, so the last line seen for a supplier is its latest price.
+      [...db.purchases].sort((a, b) => a.created_at.localeCompare(b.created_at)).forEach((pur) => {
+        db.purchaseLines.filter((l) => l.purchase_id === pur.id).forEach((l) => {
+          const item = byId(db.items, l.item_id)!;
+          const key = `${l.item_id}|${pur.supplier_id}`;
+          const r = rows.get(key) || {
+            item_id: l.item_id, item_name: item.name, sku: item.sku, unit_name: l.unit_name, supplier_id: pur.supplier_id,
+            supplier_name: byId(db.suppliers, pur.supplier_id)?.name, purchase_count: 0, qty: 0, total_value: 0, min_price: l.price_per_unit, max_price: l.price_per_unit,
+          };
+          r.purchase_count++;
+          r.qty += l.qty_received;
+          r.total_value += l.qty_received * l.price_per_unit;
+          r.avg_price = r.total_value / r.qty;
+          r.min_price = Math.min(r.min_price, l.price_per_unit);
+          r.max_price = Math.max(r.max_price, l.price_per_unit);
+          r.last_price = l.price_per_unit;
+          r.last_date = pur.created_at.slice(0, 10);
+          rows.set(key, r);
+        });
+      });
+      return [...rows.values()].sort((a, b) => a.item_name.localeCompare(b.item_name) || a.avg_price - b.avg_price);
+    },
     get_customer_report: (p) => {
       const agg = new Map<string, Row>();
       salesIn(p.dateFrom, p.dateTo).forEach((s) => {

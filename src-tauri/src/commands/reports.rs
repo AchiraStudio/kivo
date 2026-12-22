@@ -357,7 +357,7 @@ pub async fn get_purchase_summary(
             GROUP BY purchase_id
         ) pp ON pp.purchase_id = p.id
         WHERE p.branch_id = ?
-          AND date(p.created_at) BETWEEN date(?) AND date(?)
+          AND date(p.created_at, 'localtime') BETWEEN date(?) AND date(?)
         GROUP BY p.supplier_id
         ORDER BY total_amount DESC
     "#;
@@ -367,6 +367,153 @@ pub async fn get_purchase_summary(
         .bind(&date_from)
         .bind(&date_to)
         .fetch_all(&state.db_pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// What one supplier charged for one item. Prices and quantities are in the item's base unit,
+/// so a supplier who invoices by the box compares fairly with one who invoices by the piece.
+#[derive(Debug, Serialize, Deserialize, FromRow)]
+pub struct SupplierPriceRow {
+    pub item_id: String,
+    pub item_name: String,
+    pub sku: String,
+    pub unit_name: Option<String>,
+    pub supplier_id: String,
+    pub supplier_name: String,
+    pub purchase_count: i64,
+    pub qty: f64,
+    pub total_value: f64,
+    pub avg_price: f64,
+    pub min_price: f64,
+    pub max_price: f64,
+    pub last_price: f64,
+    pub last_date: String,
+}
+
+/// Reads goods actually received (with or without a PO). Free goods (price 0) are left out,
+/// otherwise a bonus line would make its supplier look like the cheapest.
+pub(crate) async fn supplier_price_rows(
+    pool: &sqlx::SqlitePool,
+    branch_id: &str,
+    date_from: &str,
+    date_to: &str,
+) -> Result<Vec<SupplierPriceRow>, String> {
+    let query = r#"
+        WITH bought AS (
+            SELECT
+                pl.item_id, p.supplier_id, p.id AS purchase_id, p.created_at, p.rowid AS seq,
+                pl.qty_received * CASE WHEN u.conversion > 0 THEN u.conversion ELSE 1 END AS qty,
+                pl.price_per_unit / CASE WHEN u.conversion > 0 THEN u.conversion ELSE 1 END AS price,
+                pl.qty_received * pl.price_per_unit AS value
+            FROM purchase_lines pl
+            JOIN purchases p ON p.id = pl.purchase_id
+            LEFT JOIN item_units u ON u.id = pl.unit_id
+            WHERE p.branch_id = ?
+              AND p.deleted_at IS NULL AND pl.deleted_at IS NULL
+              AND date(p.created_at, 'localtime') BETWEEN date(?) AND date(?)
+              AND pl.qty_received > 0 AND pl.price_per_unit > 0
+        ),
+        ranked AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY item_id, supplier_id ORDER BY created_at DESC, seq DESC) AS newest
+            FROM bought
+        )
+        SELECT
+            r.item_id,
+            i.name AS item_name,
+            i.sku,
+            (SELECT unit_name FROM item_units WHERE item_id = r.item_id AND is_base = 1 LIMIT 1) AS unit_name,
+            r.supplier_id,
+            s.name AS supplier_name,
+            COUNT(DISTINCT r.purchase_id) AS purchase_count,
+            CAST(SUM(r.qty) AS REAL) AS qty,
+            CAST(SUM(r.value) AS REAL) AS total_value,
+            CAST(SUM(r.value) / SUM(r.qty) AS REAL) AS avg_price,
+            CAST(MIN(r.price) AS REAL) AS min_price,
+            CAST(MAX(r.price) AS REAL) AS max_price,
+            CAST(MAX(CASE WHEN r.newest = 1 THEN r.price END) AS REAL) AS last_price,
+            MAX(CASE WHEN r.newest = 1 THEN date(r.created_at, 'localtime') END) AS last_date
+        FROM ranked r
+        JOIN items i ON i.id = r.item_id
+        JOIN suppliers s ON s.id = r.supplier_id
+        GROUP BY r.item_id, r.supplier_id
+        ORDER BY i.name COLLATE NOCASE, r.item_id, avg_price
+    "#;
+
+    sqlx::query_as::<_, SupplierPriceRow>(query)
+        .bind(branch_id)
+        .bind(date_from)
+        .bind(date_to)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Laporan Banding Harga Pemasok — buying price per item, side by side per supplier
+#[tauri::command]
+pub async fn get_supplier_price_comparison(
+    branch_id: String,
+    date_from: String,
+    date_to: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SupplierPriceRow>, String> {
+    supplier_price_rows(&state.db_pool, &branch_id, &date_from, &date_to).await
+}
+
+/// One received invoice line, for the assistant's purchase-history tool.
+#[derive(Debug, Serialize, Deserialize, FromRow)]
+pub struct PurchaseHistoryRow {
+    pub date: String,
+    pub invoice_no: Option<String>,
+    pub supplier_id: String,
+    pub supplier_name: String,
+    pub item_id: String,
+    pub item_name: String,
+    pub sku: String,
+    pub unit_name: Option<String>,
+    pub qty: f64,
+    pub price_per_unit: f64,
+    pub subtotal: f64,
+    pub without_po: bool,
+}
+
+pub(crate) async fn purchase_history_rows(
+    pool: &sqlx::SqlitePool,
+    branch_id: &str,
+    date_from: &str,
+    date_to: &str,
+) -> Result<Vec<PurchaseHistoryRow>, String> {
+    let query = r#"
+        SELECT
+            date(p.created_at, 'localtime') AS date,
+            p.invoice_no,
+            p.supplier_id,
+            s.name AS supplier_name,
+            pl.item_id,
+            i.name AS item_name,
+            i.sku,
+            u.unit_name,
+            CAST(pl.qty_received AS REAL) AS qty,
+            CAST(pl.price_per_unit AS REAL) AS price_per_unit,
+            CAST(pl.qty_received * pl.price_per_unit AS REAL) AS subtotal,
+            p.po_id IS NULL AS without_po
+        FROM purchase_lines pl
+        JOIN purchases p ON p.id = pl.purchase_id
+        JOIN suppliers s ON s.id = p.supplier_id
+        JOIN items i ON i.id = pl.item_id
+        LEFT JOIN item_units u ON u.id = pl.unit_id
+        WHERE p.branch_id = ?
+          AND p.deleted_at IS NULL AND pl.deleted_at IS NULL
+          AND date(p.created_at, 'localtime') BETWEEN date(?) AND date(?)
+          AND pl.qty_received > 0
+        ORDER BY p.created_at DESC, p.rowid DESC, i.name COLLATE NOCASE
+    "#;
+
+    sqlx::query_as::<_, PurchaseHistoryRow>(query)
+        .bind(branch_id)
+        .bind(date_from)
+        .bind(date_to)
+        .fetch_all(pool)
         .await
         .map_err(|e| e.to_string())
 }

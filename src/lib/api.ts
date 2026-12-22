@@ -650,6 +650,14 @@ export const getOutstandingPayables = async (branchId: string): Promise<Outstand
   invoke('get_outstanding_payables', { branchId });
 export const getPurchaseSummary = async (branchId: string, dateFrom: string, dateTo: string): Promise<PurchaseSummaryRow[]> =>
   invoke('get_purchase_summary', { branchId, dateFrom, dateTo });
+/** What one supplier charged for one item; prices and quantities are per base unit. */
+export interface SupplierPriceRow {
+  item_id: string; item_name: string; sku: string; unit_name?: string; supplier_id: string; supplier_name: string;
+  purchase_count: number; qty: number; total_value: number; avg_price: number; min_price: number; max_price: number;
+  last_price: number; last_date: string;
+}
+export const getSupplierPriceComparison = async (branchId: string, dateFrom: string, dateTo: string): Promise<SupplierPriceRow[]> =>
+  invoke('get_supplier_price_comparison', { branchId, dateFrom, dateTo });
 export const getCustomerReport = async (branchId: string, dateFrom: string, dateTo: string, limit: number = 20): Promise<CustomerReportRow[]> =>
   invoke('get_customer_report', { branchId, dateFrom, dateTo, limit });
 

@@ -190,6 +190,39 @@ pub fn definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "get_supplier_price_comparison",
+            "Compare buying prices between suppliers, per item, from goods received (with or without a PO). \
+             Prices and quantities are per base unit. Each item lists its suppliers cheapest first (by weighted average), \
+             with last, lowest and highest price. Defaults to the last 90 days.",
+            true,
+            false,
+            json!({
+                "branch_id": { "type": "string" },
+                "date_from": { "type": "string", "description": "YYYY-MM-DD (default 90 days before date_to)." },
+                "date_to": { "type": "string", "description": "YYYY-MM-DD (default today)." },
+                "search": { "type": "string", "description": "Part of an item name or SKU." },
+                "supplier": { "type": "string", "description": "Only items bought from this supplier (name or id); all their suppliers are still shown." },
+                "min_suppliers": { "type": "integer", "description": "Only items bought from at least this many suppliers (use 2 to compare)." }
+            }),
+            &[],
+        ),
+        tool(
+            "get_purchase_history",
+            "Received purchase invoices line by line (with or without a PO): date, invoice number, supplier, item, \
+             unit, quantity and buying price. Newest first. Defaults to the last 90 days.",
+            true,
+            false,
+            json!({
+                "branch_id": { "type": "string" },
+                "date_from": { "type": "string", "description": "YYYY-MM-DD (default 90 days before date_to)." },
+                "date_to": { "type": "string", "description": "YYYY-MM-DD (default today)." },
+                "supplier": { "type": "string", "description": "Supplier name or id." },
+                "search": { "type": "string", "description": "Part of an item name or SKU." },
+                "limit": { "type": "integer", "description": "Optional max lines (omit or 0 for all)." }
+            }),
+            &[],
+        ),
+        tool(
             "get_reorder_suggestions",
             "What to buy: from recent sales velocity, days of stock left and the minimum-stock level, suggests a reorder quantity \
              and estimated cost per item. suggested_qty = max(avg_daily_sales x target_days - stock, min_stock - stock, 0).",
@@ -398,6 +431,8 @@ pub async fn execute(
     Some(match name {
         "bulk_update_items" => bulk_update_items(pool, app, args).await,
         "get_margin_report" => margin_report(pool, args).await,
+        "get_supplier_price_comparison" => supplier_comparison(pool, args, branch_id).await,
+        "get_purchase_history" => purchase_history(pool, args, branch_id).await,
         "get_reorder_suggestions" => reorder_suggestions(pool, args, branch_id).await,
         "get_dead_stock" => dead_stock(pool, args, branch_id).await,
         "get_abc_analysis" => abc_analysis(pool, args, branch_id).await,
@@ -1309,6 +1344,81 @@ async fn margin_report(pool: &SqlitePool, args: &Value) -> Result<Value, String>
     }))
 }
 
+/// `date_from`/`date_to` as given, else the last 90 days up to today.
+async fn purchase_range(pool: &SqlitePool, args: &Value) -> Result<(String, String), String> {
+    let given = |key: &str| arg_str(args, key).filter(|s| !s.is_empty());
+    let (from, to): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT date(COALESCE(?, date(COALESCE(?, date('now','localtime')), '-90 days'))), \
+                date(COALESCE(?, date('now','localtime')))",
+    )
+    .bind(given("date_from"))
+    .bind(given("date_to"))
+    .bind(given("date_to"))
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    from.zip(to).ok_or_else(|| "date_from and date_to must be YYYY-MM-DD".to_string())
+}
+
+fn matches_text(needle: &Option<String>, haystack: &[&str]) -> bool {
+    needle.as_ref().is_none_or(|n| haystack.iter().any(|h| h.to_lowercase().contains(n)))
+}
+
+fn matches_supplier(wanted: &Option<String>, id: &str, name: &str) -> bool {
+    wanted.as_ref().is_none_or(|w| id.to_lowercase() == *w || name.to_lowercase().contains(w))
+}
+
+fn lowercase_arg(args: &Value, key: &str) -> Option<String> {
+    arg_str(args, key).filter(|s| !s.is_empty()).map(|s| s.to_lowercase())
+}
+
+async fn supplier_comparison(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<Value, String> {
+    let (from, to) = purchase_range(pool, args).await?;
+    let rows = crate::commands::reports::supplier_price_rows(pool, branch_id, &from, &to).await?;
+    let search = lowercase_arg(args, "search");
+    let supplier = lowercase_arg(args, "supplier");
+    let min_suppliers = args.get("min_suppliers").and_then(|v| v.as_i64()).unwrap_or(1).max(1) as usize;
+
+    // Rows arrive grouped by item with the cheapest supplier first.
+    let items: Vec<Value> = rows
+        .chunk_by(|a, b| a.item_id == b.item_id)
+        .filter(|group| group.len() >= min_suppliers)
+        .filter(|group| matches_text(&search, &[&group[0].item_name, &group[0].sku]))
+        .filter(|group| group.iter().any(|r| matches_supplier(&supplier, &r.supplier_id, &r.supplier_name)))
+        .map(|group| {
+            let cheapest = &group[0];
+            let dearest = &group[group.len() - 1];
+            json!({
+                "item_id": cheapest.item_id,
+                "name": cheapest.item_name,
+                "sku": cheapest.sku,
+                "unit": cheapest.unit_name,
+                "supplier_count": group.len(),
+                "cheapest_supplier": cheapest.supplier_name,
+                "price_gap_pct": ((dearest.avg_price / cheapest.avg_price - 1.0) * 1000.0).round() / 10.0,
+                "suppliers": group,
+            })
+        })
+        .collect();
+
+    Ok(json!({ "date_from": from, "date_to": to, "total": items.len(), "items": items }))
+}
+
+async fn purchase_history(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<Value, String> {
+    let (from, to) = purchase_range(pool, args).await?;
+    let mut lines = crate::commands::reports::purchase_history_rows(pool, branch_id, &from, &to).await?;
+    let search = lowercase_arg(args, "search");
+    let supplier = lowercase_arg(args, "supplier");
+    lines.retain(|r| {
+        matches_supplier(&supplier, &r.supplier_id, &r.supplier_name) && matches_text(&search, &[&r.item_name, &r.sku])
+    });
+    let total = lines.len();
+    if let Some(limit) = args.get("limit").and_then(|v| v.as_u64()).filter(|n| *n > 0) {
+        lines.truncate(limit as usize);
+    }
+    Ok(json!({ "date_from": from, "date_to": to, "total": total, "lines": lines }))
+}
+
 async fn reorder_suggestions(pool: &SqlitePool, args: &Value, branch_id: &str) -> Result<Value, String> {
     let lookback = args.get("lookback_days").and_then(|v| v.as_i64()).unwrap_or(30).max(1);
     let target_days = args.get("target_days").and_then(|v| v.as_i64()).unwrap_or(14).max(1);
@@ -1933,6 +2043,51 @@ mod tests {
         sqlx::query("INSERT INTO stock_ledger (id, item_id, unit_id, branch_id, qty_change, direction, source_type, hpp_value, created_at) VALUES (?, ?, ?, 'branch_001', ?, ?, ?, ?, datetime('now','localtime', ?))")
             .bind(Uuid::new_v4().to_string()).bind(item).bind(unit).bind(qty).bind(dir).bind(src).bind(hpp).bind(when)
             .execute(pool).await.unwrap();
+    }
+
+    async fn seed_purchase(pool: &SqlitePool, id: &str, supplier: &str, days_ago: i64, lines: &[(&str, &str, f64, f64)]) {
+        sqlx::query("INSERT OR IGNORE INTO suppliers (id, name) VALUES (?, ?)")
+            .bind(supplier).bind(format!("PT {}", supplier)).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO purchases (id, branch_id, supplier_id, total_amount, created_at) VALUES (?, 'branch_001', ?, 0, datetime('now', ?))")
+            .bind(id).bind(supplier).bind(format!("-{} days", days_ago)).execute(pool).await.unwrap();
+        for (i, (item, unit, qty, price)) in lines.iter().enumerate() {
+            sqlx::query("INSERT INTO purchase_lines (id, purchase_id, item_id, unit_id, qty_received, price_per_unit) VALUES (?, ?, ?, ?, ?, ?)")
+                .bind(format!("{}_{}", id, i)).bind(id).bind(item).bind(unit).bind(qty).bind(price)
+                .execute(pool).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn supplier_comparison_uses_base_units_ignores_free_goods_and_reads_invoices_without_a_po() {
+        let pool = test_pool().await;
+        seed_item(&pool, "a", "A-1", "Alpha", 1000.0, 1500.0, 0.0).await;
+        seed_item(&pool, "b", "B-1", "Beta", 2000.0, 2600.0, 0.0).await;
+        sqlx::query("INSERT INTO item_units (id, item_id, unit_name, conversion, is_base) VALUES ('box_a', 'a', 'Box', 10, 0)")
+            .execute(&pool).await.unwrap();
+
+        // Satu sells by the box (9000 = 900 a piece) and once gave free goods; Dua sells pieces.
+        seed_purchase(&pool, "p1", "Satu", 20, &[("a", "box_a", 2.0, 9000.0)]).await;
+        seed_purchase(&pool, "p2", "Satu", 5, &[("a", "u_a", 10.0, 1200.0), ("a", "u_a", 5.0, 0.0)]).await;
+        seed_purchase(&pool, "p3", "Dua", 2, &[("a", "u_a", 10.0, 1100.0), ("b", "u_b", 1.0, 2000.0)]).await;
+        seed_purchase(&pool, "old", "Dua", 200, &[("a", "u_a", 100.0, 1.0)]).await;
+
+        let out = supplier_comparison(&pool, &json!({ "min_suppliers": 2 }), "branch_001").await.unwrap();
+        assert_eq!(out["total"], 1, "Beta has one supplier");
+        let item = &out["items"][0];
+        assert_eq!(item["unit"], "Pcs");
+        assert_eq!(item["cheapest_supplier"], "PT Satu");
+        let satu = &item["suppliers"][0];
+        assert_eq!(satu["qty"], 30.0);
+        assert_eq!(satu["avg_price"], 1000.0);
+        assert_eq!(satu["last_price"], 1200.0);
+        assert_eq!(satu["min_price"], 900.0);
+        assert_eq!(satu["purchase_count"], 2);
+        assert_eq!(item["price_gap_pct"], 10.0);
+
+        let history = purchase_history(&pool, &json!({ "supplier": "satu" }), "branch_001").await.unwrap();
+        assert_eq!(history["total"], 3);
+        assert_eq!(history["lines"][2]["unit_name"], "Box");
+        assert_eq!(history["lines"][2]["without_po"], true);
     }
 
     fn price_of(rows: &[Value], field: &str) -> Vec<f64> {

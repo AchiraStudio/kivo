@@ -386,6 +386,24 @@ export function createDb(now = new Date()): Db {
   const purchases: Row[] = [];
   const purchaseLines: Row[] = [];
   const purchasePayments: Row[] = [];
+  // A second supplier for items other invoices already hold, so the price comparison has something to show.
+  let secondTotal = 0;
+  [0, 4, 8].forEach((n, l) => {
+    const it = items[n];
+    const price = Math.round((it.cost_price * [1.08, 0.94, 1.05][l]) / 100) * 100;
+    secondTotal += 24 * price;
+    purchaseLines.push({ id: `purl_4_${l}`, purchase_id: 'pur_5', item_id: it.id, item_name: it.name, unit_id: it.base_unit_id, unit_name: it.base_unit_name, qty_received: 24, price_per_unit: price });
+  });
+  purchases.push({
+    id: 'pur_5',
+    branch_id: BRANCH_ID,
+    supplier_id: suppliers[3].id,
+    invoice_no: `INV/${now.getFullYear()}/1044`,
+    total_amount: secondTotal,
+    status: 'paid',
+    created_at: dateTimeStr(addDays(now, -21)),
+    _paid: secondTotal,
+  });
   [0, 1, 2, 3].forEach((i) => {
     const id = `pur_${i + 1}`;
     let total = 0;

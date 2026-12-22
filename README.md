@@ -178,7 +178,7 @@ Sejak v1.5.4, Kivo menyertakan server **Model Context Protocol (MCP)** bawaan se
 | :--- | :--- |
 | **Inventaris** | `search_items` (mendukung `fields`, filter kategori/merek, urutan), `get_item_detail`, `add_item`, `bulk_add_items`, `update_item` (harga per satuan/tier & harga bertingkat qty), `bulk_update_items` (mode `updates` atau aturan `adjust`, dengan `dry_run`), `delete_item` |
 | **Stok** | `get_stock_overview`, `get_low_stock_alerts`, `get_expiring_items`, `get_stock_valuation`, `adjust_stock`, `bulk_stock_opname` |
-| **Analisis & Kalkulasi** | `get_margin_report` (margin/markup + harga target), `get_reorder_suggestions` (saran restok dari kecepatan penjualan), `get_dead_stock` (modal yang mengendap), `get_abc_analysis` (Pareto A/B/C), `get_data_quality_report` (audit katalog) |
+| **Analisis & Kalkulasi** | `get_margin_report` (margin/markup + harga target), `get_reorder_suggestions` (saran restok dari kecepatan penjualan), `get_dead_stock` (modal yang mengendap), `get_abc_analysis` (Pareto A/B/C), `get_data_quality_report` (audit katalog), `get_supplier_price_comparison` (pemasok termurah per barang), `get_purchase_history` (riwayat faktur pembelian) |
 | **Katalog** | `get_categories`, `add_category`, `update_category`, `delete_category`, `get_brands`, `add_brand`, `update_brand`, `delete_brand` |
 | **Pembelian** | `get_suppliers`, `add_supplier`, `update_supplier`, `toggle_supplier_active`, `get_purchase_orders`, `create_purchase_order`, `get_purchase_order_lines`, `cancel_purchase_order`, `receive_goods_direct` |
 | **Pelanggan & Klinik** | `get_customers`, `add_customer`, `update_customer`, `toggle_customer_active`, `get_health_records`, `save_health_record` |

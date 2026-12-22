@@ -248,6 +248,7 @@ pub fn run() {
             commands::reports::get_expiring_items,
             commands::reports::get_outstanding_payables,
             commands::reports::get_purchase_summary,
+            commands::reports::get_supplier_price_comparison,
             commands::reports::get_customer_report,
             commands::reports::get_sales_recap_report,
             commands::reports::get_detailed_sales_lines,

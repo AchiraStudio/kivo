@@ -182,7 +182,7 @@ pub fn rule(command: &str) -> Option<Rule> {
         "add_purchase_payment" => Any(&["purchasing.payment"]),
         "create_purchase_return" => Any(&["purchasing.return"]),
 
-        "get_outstanding_payables" | "get_purchase_summary" | "get_customer_report" | "get_sales_recap_report"
+        "get_outstanding_payables" | "get_purchase_summary" | "get_supplier_price_comparison" | "get_customer_report" | "get_sales_recap_report"
         | "get_detailed_sales_lines" | "get_sales_by_cashier_summary" | "get_daily_sales_recap"
         | "get_trial_balance" | "get_profit_loss" | "get_balance_sheet" => Any(&["reports.view", "accounting.manage"]),
         "get_accounts" | "get_journal_entries" | "get_journal_detail" => Any(&["accounting.manage", "reports.view"]),

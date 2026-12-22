@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   FileText,
   Truck,
+  Scale,
   Users,
   ChevronRight,
   LayoutGrid,
@@ -20,6 +21,7 @@ import LaporanKadaluarsa from './LaporanKadaluarsa';
 import LaporanHutang from './LaporanHutang';
 import LaporanPembelian from './LaporanPembelian';
 import LaporanPelanggan from './LaporanPelanggan';
+import LaporanBandingPemasok from './LaporanBandingPemasok';
 import TabBar, { TabItem } from '../../components/ui/TabBar';
 import Button from '../../components/ui/Button';
 
@@ -100,6 +102,12 @@ const REPORT_CATEGORIES: ReportCategory[] = [
         icon: Truck,
       },
       {
+        id: 'banding-pemasok',
+        title: 'Banding Harga Pemasok',
+        desc: 'Harga beli tiap barang antar pemasok, dari penerimaan barang.',
+        icon: Scale,
+      },
+      {
         id: 'hutang',
         title: 'Hutang Dagang (AP)',
         desc: 'Tagihan pembelian belum lunas dan sisa saldo pemasok.',
@@ -130,6 +138,7 @@ const COMPONENTS: Record<string, React.FC<{ onBack: () => void }>> = {
   hutang: LaporanHutang,
   pembelian: LaporanPembelian,
   pelanggan: LaporanPelanggan,
+  'banding-pemasok': LaporanBandingPemasok,
 };
 
 export default function Reports() {
