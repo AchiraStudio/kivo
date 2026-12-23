@@ -1153,6 +1153,42 @@ fn answer_of(session: &Session) -> Result<String, String> {
     Err(error.unwrap_or_else(|| "Asisten berhenti tanpa jawaban".into()))
 }
 
+fn is_stale_conversation(provider: Provider, error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    if !lower.contains("not found") && !lower.contains("no conversation found") {
+        return false;
+    }
+    match provider {
+        Provider::Agy => lower.contains("conversation"),
+        Provider::Claude => lower.contains("conversation") || lower.contains("session"),
+        Provider::Codex => lower.contains("thread") || lower.contains("conversation"),
+    }
+}
+
+/// Compact recap of recent turns used when a CLI drops its saved conversation ID and Kivo starts a fresh one.
+fn fallback_summary(messages: &[Message]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for msg in messages.iter().filter(|m| !m.compact).rev().take(8).collect::<Vec<_>>().into_iter().rev() {
+        let text: String = msg
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        let label = if msg.role == "user" { "User" } else { "Assistant" };
+        let clipped: String = text.chars().take(500).collect();
+        lines.push(format!("{label}: {clipped}"));
+    }
+    let joined = lines.join("\n");
+    joined.chars().take(6000).collect()
+}
+
 fn start_boxed<'a>(
     app: &'a AppHandle,
     provider: Provider,
@@ -1163,8 +1199,9 @@ fn start_boxed<'a>(
     branch_id: &'a str,
     now: String,
     then: Option<SendRequest>,
+    retried: bool,
 ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-    Box::pin(start(app, provider, path, request, session, mcp, branch_id, now, then))
+    Box::pin(start_inner(app, provider, path, request, session, mcp, branch_id, now, then, retried))
 }
 
 /// Runs one turn. `then` is sent right after it finishes (used to continue after a summary).
@@ -1179,7 +1216,24 @@ async fn start(
     now: String,
     then: Option<SendRequest>,
 ) -> Result<(), String> {
+    start_inner(app, provider, path, request, session, mcp, branch_id, now, then, false).await
+}
+
+async fn start_inner(
+    app: &AppHandle,
+    provider: Provider,
+    path: &Path,
+    request: &SendRequest,
+    session: &mut Session,
+    mcp: &(String, String),
+    branch_id: &str,
+    now: String,
+    then: Option<SendRequest>,
+    retried: bool,
+) -> Result<(), String> {
     let compacting = request.compact;
+    let had_cli_id = session.cli_id.is_some();
+    let orig_request = request.clone();
     let context_before = session.context_tokens;
     let images = agent_images::save(app, &session.id, &request.images)?;
     let files = agent_files::save(app, &session.id, &request.files)?;
@@ -1296,11 +1350,68 @@ async fn start(
             .and_then(|r| r.get(&live.id).map(|run| run.stopped))
             .unwrap_or(false);
         finish(&mut live, ok, stopped, &stderr_text);
+        let failure = reply(&mut live).and_then(|parts| {
+            parts.iter().find_map(|p| if let Part::Error { text } = p { Some(text.clone()) } else { None })
+        });
+        // If the CLI dropped our stored conversation ID, start a fresh one once with recent context instead of getting stuck.
+        if !stopped && had_cli_id && !retried && failure.as_deref().is_some_and(|e| is_stale_conversation(provider, e)) {
+            if let Some(file) = secret_file {
+                let _ = std::fs::remove_file(file);
+            }
+            live.cli_id = None;
+            if compacting {
+                live.messages.pop();
+                if let Some(next) = then {
+                    if live.summary.is_empty() {
+                        live.summary = fallback_summary(&live.messages);
+                    }
+                    let _ = app.emit(EVENT, &live);
+                    match start_boxed(&app, provider, &path, &next, &mut live, &mcp, &branch_id, chrono::Utc::now().to_rfc3339(), None, true).await {
+                        Ok(()) => return,
+                        Err(e) => {
+                            live.messages.push(Message {
+                                role: "assistant".into(),
+                                parts: vec![Part::Error { text: e }],
+                                compact: false,
+                                at: chrono::Utc::now().to_rfc3339(),
+                            });
+                            live.running = false;
+                            let _ = save_session(&app, &live);
+                        }
+                    }
+                }
+            } else {
+                live.messages.pop();
+                if live.messages.last().is_some_and(|m| m.role == "user") {
+                    live.messages.pop();
+                }
+                if live.summary.is_empty() {
+                    live.summary = fallback_summary(&live.messages);
+                }
+                let _ = app.emit(EVENT, &live);
+                match start_boxed(&app, provider, &path, &orig_request, &mut live, &mcp, &branch_id, chrono::Utc::now().to_rfc3339(), then, true).await {
+                    Ok(()) => return,
+                    Err(e) => {
+                        live.messages.push(Message {
+                            role: "assistant".into(),
+                            parts: vec![Part::Error { text: e }],
+                            compact: false,
+                            at: chrono::Utc::now().to_rfc3339(),
+                        });
+                        live.running = false;
+                        let _ = save_session(&app, &live);
+                    }
+                }
+            }
+            if let Ok(mut running) = RUNNING.lock() {
+                running.remove(&live.id);
+            }
+            agent_approval::release(&app, &mcp.1);
+            let _ = app.emit(EVENT, &live);
+            return;
+        }
         // A run that ended in an error is filed for the people who maintain Kivo; stopping it yourself is not one.
         if !stopped {
-            let failure = reply(&mut live).and_then(|parts| {
-                parts.iter().find_map(|p| if let Part::Error { text } = p { Some(text.clone()) } else { None })
-            });
             if let Some(text) = failure {
                 if let Ok(folder) = ai_dir(&app, "reports") {
                     agent_reports::add_failed_run(&folder, provider.id(), &text);
@@ -1332,7 +1443,7 @@ async fn start(
         // The summary is in: go on with the message the user actually wrote. The slot stays reserved.
         if let (Some(next), false) = (then, stopped) {
             let _ = app.emit(EVENT, &live);
-            match start_boxed(&app, provider, &path, &next, &mut live, &mcp, &branch_id, chrono::Utc::now().to_rfc3339(), None).await {
+            match start_boxed(&app, provider, &path, &next, &mut live, &mcp, &branch_id, chrono::Utc::now().to_rfc3339(), None, false).await {
                 Ok(()) => return,
                 Err(e) => {
                     if let Some(parts) = reply(&mut live) {
@@ -2313,5 +2424,34 @@ mod tests {
         assert_eq!(unchanged["mcpServers"]["kivo"]["headers"]["Authorization"], "Bearer kivo_mcp_full999");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stale_conversation_errors_are_detected_and_summarized() {
+        assert!(is_stale_conversation(
+            Provider::Agy,
+            r#"conversation "e94810b1-cf7c-48c3-84dc-0c1777c6be80" not found"#
+        ));
+        assert!(!is_stale_conversation(Provider::Agy, "file not found"));
+        assert!(is_stale_conversation(Provider::Claude, "No conversation found with session ID abc"));
+        assert!(is_stale_conversation(Provider::Codex, "thread xyz not found"));
+
+        let msgs = vec![
+            Message {
+                role: "user".into(),
+                parts: vec![Part::Text { text: "Cek stok paracetamol".into() }],
+                compact: false,
+                at: String::new(),
+            },
+            Message {
+                role: "assistant".into(),
+                parts: vec![Part::Text { text: "Stok Paracetamol 500mg tersisa 42 pcs.".into() }],
+                compact: false,
+                at: String::new(),
+            },
+        ];
+        let summary = fallback_summary(&msgs);
+        assert!(summary.contains("User: Cek stok paracetamol"));
+        assert!(summary.contains("Assistant: Stok Paracetamol 500mg tersisa 42 pcs."));
     }
 }

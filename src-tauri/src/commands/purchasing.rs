@@ -227,6 +227,16 @@ pub async fn receive_goods_direct(
     lines: Vec<ReceiveLineInput>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    receive_goods_direct_pool(&state.db_pool, branch_id, supplier_id, invoice_no, lines).await
+}
+
+pub(crate) async fn receive_goods_direct_pool(
+    pool: &sqlx::SqlitePool,
+    branch_id: String,
+    supplier_id: String,
+    invoice_no: Option<String>,
+    lines: Vec<ReceiveLineInput>,
+) -> Result<String, String> {
     if lines.is_empty() {
         return Err("Harus memasukkan minimal 1 item pembelian.".to_string());
     }
@@ -238,7 +248,7 @@ pub async fn receive_goods_direct(
         total_amount += line.qty_received * line.price_per_unit;
     }
 
-    let mut tx = state.db_pool.begin().await.map_err(|e| e.to_string())?;
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
 
     sqlx::query("INSERT INTO purchases (id, po_id, branch_id, supplier_id, invoice_no, total_amount, status) VALUES (?, NULL, ?, ?, ?, ?, 'unpaid')")
         .bind(&purchase_id).bind(&branch_id).bind(&supplier_id).bind(&invoice_no).bind(total_amount)
@@ -523,4 +533,60 @@ pub async fn cancel_purchase_order(
         .map_err(|e| e.to_string())?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn receive_goods_direct_updates_cost_without_touching_retail_price() {
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        for sql in [
+            "CREATE TABLE items (id TEXT PRIMARY KEY, cost_price REAL, updated_at TEXT)",
+            "CREATE TABLE item_units (id TEXT PRIMARY KEY, item_id TEXT, conversion REAL)",
+            "CREATE TABLE item_prices (id TEXT PRIMARY KEY, item_id TEXT, unit_id TEXT, customer_tier TEXT, price REAL)",
+            "CREATE TABLE purchases (id TEXT PRIMARY KEY, po_id TEXT, branch_id TEXT, supplier_id TEXT, invoice_no TEXT, total_amount REAL, status TEXT)",
+            "CREATE TABLE purchase_lines (id TEXT PRIMARY KEY, purchase_id TEXT, item_id TEXT, unit_id TEXT, qty_received REAL, price_per_unit REAL, expiry_date TEXT, batch_no TEXT)",
+            "CREATE TABLE stock_ledger (id TEXT PRIMARY KEY, item_id TEXT, unit_id TEXT, branch_id TEXT, qty_change REAL, direction TEXT, source_type TEXT, source_id TEXT, hpp_value REAL, expiry_date TEXT, batch_no TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)",
+            "CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT)",
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY, code TEXT, name TEXT, type TEXT, parent_id TEXT, normal_balance TEXT, is_system INTEGER, is_active INTEGER)",
+            "INSERT INTO items VALUES ('it1', 0, NULL)",
+            "INSERT INTO item_units VALUES ('u1', 'it1', 1.0)",
+            "INSERT INTO item_prices VALUES ('p1', 'it1', 'u1', 'regular', 18000.0)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+
+        let pid = receive_goods_direct_pool(
+            &pool,
+            "branch_001".into(),
+            "sup1".into(),
+            Some("INV-001".into()),
+            vec![ReceiveLineInput {
+                po_line_id: None,
+                item_id: "it1".into(),
+                unit_id: "u1".into(),
+                qty_received: 10.0,
+                price_per_unit: 14400.0,
+                batch_no: None,
+                expiry_date: None,
+            }],
+        )
+        .await
+        .unwrap();
+        assert!(!pid.is_empty());
+
+        let retail: f64 = sqlx::query_scalar("SELECT price FROM item_prices WHERE item_id = 'it1' AND customer_tier = 'regular'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let cost: f64 = sqlx::query_scalar("SELECT cost_price FROM items WHERE id = 'it1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(retail, 18000.0, "receive_goods_direct must never overwrite retail selling price");
+        assert_eq!(cost, 14400.0, "receive_goods_direct updates item cost_price");
+    }
 }

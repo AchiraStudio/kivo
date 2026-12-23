@@ -389,6 +389,142 @@ pub async fn bulk_update_category(
 // ITEM UNITS
 // ==========================================
 
+pub(crate) async fn add_item_unit_pool(
+    pool: &sqlx::SqlitePool,
+    item_id: &str,
+    unit_name: &str,
+    conversion: f64,
+    is_base: i32,
+    barcode: Option<&str>,
+) -> Result<ItemUnit, String> {
+    let trimmed = unit_name.trim();
+    if trimmed.is_empty() {
+        return Err("Nama satuan tidak boleh kosong.".to_string());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+    // Reuse an existing unit with the same name (case-insensitive) instead of creating "PCS" next to "Pcs".
+    let existing_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM item_units WHERE item_id = ? AND deleted_at IS NULL AND LOWER(TRIM(unit_name)) = LOWER(?) LIMIT 1",
+    )
+    .bind(item_id)
+    .bind(trimmed)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let saved_id = if let Some(eid) = existing_id {
+        if is_base == 1 {
+            sqlx::query("UPDATE item_units SET is_base = 0 WHERE item_id = ? AND id != ? AND is_base = 1")
+                .bind(item_id)
+                .bind(&eid)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        sqlx::query("UPDATE item_units SET unit_name = ?, conversion = ?, is_base = ?, barcode = COALESCE(?, barcode) WHERE id = ?")
+            .bind(trimmed)
+            .bind(conversion)
+            .bind(is_base)
+            .bind(barcode)
+            .bind(&eid)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        eid
+    } else {
+        if is_base == 1 {
+            sqlx::query("UPDATE item_units SET is_base = 0 WHERE item_id = ? AND is_base = 1")
+                .bind(item_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let id = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO item_units (id, item_id, unit_name, conversion, is_base, barcode) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(&id)
+            .bind(item_id)
+            .bind(trimmed)
+            .bind(conversion)
+            .bind(is_base)
+            .bind(barcode)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        id
+    };
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+
+    sqlx::query_as::<_, ItemUnit>("SELECT * FROM item_units WHERE id = ?")
+        .bind(&saved_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn update_item_unit_pool(
+    pool: &sqlx::SqlitePool,
+    id: &str,
+    unit_name: &str,
+    conversion: f64,
+    is_base: i32,
+    barcode: Option<&str>,
+) -> Result<ItemUnit, String> {
+    let trimmed = unit_name.trim();
+    if trimmed.is_empty() {
+        return Err("Nama satuan tidak boleh kosong.".to_string());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+    let item_id: String = sqlx::query_scalar("SELECT item_id FROM item_units WHERE id = ?")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let dup: Option<String> = sqlx::query_scalar(
+        "SELECT unit_name FROM item_units WHERE item_id = ? AND id != ? AND deleted_at IS NULL AND LOWER(TRIM(unit_name)) = LOWER(?) LIMIT 1",
+    )
+    .bind(&item_id)
+    .bind(id)
+    .bind(trimmed)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(other) = dup {
+        return Err(format!("Satuan '{}' sudah ada pada barang ini.", other));
+    }
+
+    if is_base == 1 {
+        sqlx::query("UPDATE item_units SET is_base = 0 WHERE item_id = ? AND id != ? AND is_base = 1")
+            .bind(&item_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    sqlx::query("UPDATE item_units SET unit_name=?, conversion=?, is_base=?, barcode=? WHERE id=?")
+        .bind(trimmed)
+        .bind(conversion)
+        .bind(is_base)
+        .bind(barcode)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+
+    sqlx::query_as::<_, ItemUnit>("SELECT * FROM item_units WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn add_item_unit(
     item_id: String,
@@ -398,16 +534,7 @@ pub async fn add_item_unit(
     barcode: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ItemUnit, String> {
-    let id = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO item_units (id, item_id, unit_name, conversion, is_base, barcode) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(&id).bind(&item_id).bind(&unit_name).bind(conversion).bind(is_base).bind(&barcode)
-        .execute(&state.db_pool).await.map_err(|e| e.to_string())?;
-
-    sqlx::query_as::<_, ItemUnit>("SELECT * FROM item_units WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.db_pool)
-        .await
-        .map_err(|e| e.to_string())
+    add_item_unit_pool(&state.db_pool, &item_id, &unit_name, conversion, is_base, barcode.as_deref()).await
 }
 
 #[tauri::command]
@@ -419,21 +546,7 @@ pub async fn update_item_unit(
     barcode: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ItemUnit, String> {
-    sqlx::query("UPDATE item_units SET unit_name=?, conversion=?, is_base=?, barcode=? WHERE id=?")
-        .bind(&unit_name)
-        .bind(conversion)
-        .bind(is_base)
-        .bind(&barcode)
-        .bind(&id)
-        .execute(&state.db_pool)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    sqlx::query_as::<_, ItemUnit>("SELECT * FROM item_units WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.db_pool)
-        .await
-        .map_err(|e| e.to_string())
+    update_item_unit_pool(&state.db_pool, &id, &unit_name, conversion, is_base, barcode.as_deref()).await
 }
 
 #[tauri::command]
@@ -583,5 +696,50 @@ pub async fn get_item_price_tiers(
     .fetch_all(&state.db_pool)
     .await
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn unit_pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE item_units (
+                id TEXT PRIMARY KEY,
+                item_id TEXT NOT NULL,
+                unit_name TEXT NOT NULL,
+                conversion REAL NOT NULL DEFAULT 1.0,
+                is_base INTEGER NOT NULL DEFAULT 0,
+                barcode TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                deleted_at TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn add_item_unit_prevents_case_insensitive_duplicates_and_double_base_units() {
+        let pool = unit_pool().await;
+        let u1 = add_item_unit_pool(&pool, "it1", "Pcs", 1.0, 1, None).await.unwrap();
+        let u2 = add_item_unit_pool(&pool, "it1", "PCS", 1.0, 1, Some("123")).await.unwrap();
+        assert_eq!(u1.id, u2.id, "PCS must reuse existing Pcs unit instead of duplicating");
+
+        let box_u = add_item_unit_pool(&pool, "it1", "Box", 10.0, 1, None).await.unwrap();
+        assert_ne!(box_u.id, u1.id);
+        let bases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_units WHERE item_id = 'it1' AND is_base = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(bases, 1, "an item must never have more than one base unit");
+
+        let rename_err = update_item_unit_pool(&pool, &box_u.id, "pcs", 10.0, 0, None).await;
+        assert!(rename_err.is_err(), "renaming a unit to an existing unit name (case-insensitive) must fail");
+    }
 }
 
