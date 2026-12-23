@@ -1,6 +1,6 @@
 [package]
 name = "kivo"
-version = "2.0.0"
+version = "2.0.1"
 description = "Modern Inventory & Cashier System"
 authors = ["Achira Studios"]
 edition = "2021"
