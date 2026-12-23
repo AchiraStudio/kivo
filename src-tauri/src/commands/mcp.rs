@@ -577,6 +577,8 @@ fn is_write_tool(name: &str) -> bool {
             | "receive_goods_direct"
             | "create_sale"
             | "delete_sale"
+            | "reprint_receipt"
+            | "correct_sale_hpp"
             | "create_promo"
             | "toggle_promo_active"
             | "create_account"
@@ -1012,6 +1014,58 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "get_sale_detail",
+            "description": "Get full detail of a completed sale: header (including total_cogs), line items (sale_line_id, item_id, item_name, unit_name, qty, price, discount_amount, subtotal, hpp_value), payments, and cashier name. Pass sale_id or transaction_no (e.g. '0712/KSR/2612').",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sale_id": { "type": "string", "description": "Sale ID from get_sales" },
+                    "transaction_no": { "type": "string", "description": "Receipt/transaction number, e.g. '0712/KSR/2612'" }
+                }
+            }
+        }),
+        json!({
+            "name": "reprint_receipt",
+            "description": "Reprint the thermal receipt for a completed sale to the configured store printer (or Windows default printer). Pass sale_id or transaction_no (e.g. '1505/KSR/2612'). Does not open the cash drawer unless open_drawer is true.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sale_id": { "type": "string", "description": "Sale ID from get_sales" },
+                    "transaction_no": { "type": "string", "description": "Receipt number, e.g. '1505/KSR/2612'" },
+                    "printer_name": { "type": "string", "description": "Optional printer name override (defaults to configured receipt printer)" },
+                    "open_drawer": { "type": "boolean", "description": "Whether to also open the cash drawer (default false)" }
+                }
+            }
+        }),
+        json!({
+            "name": "correct_sale_hpp",
+            "description": "Correct the per-unit HPP (COGS) on one or more line items of a completed sale, and automatically update the matching stock ledger entry and COGS/Inventory accounting journal lines so gross profit and P&L stay accurate. Pass sale_id or transaction_no (e.g. '0712/KSR/2612') and lines with sale_line_id or item_id plus the corrected hpp_value.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sale_id": { "type": "string", "description": "Sale ID from get_sales / get_sale_detail" },
+                    "transaction_no": { "type": "string", "description": "Receipt number, e.g. '0712/KSR/2612'" },
+                    "lines": {
+                        "type": "array",
+                        "description": "Line items whose HPP should be corrected",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "sale_line_id": { "type": "string", "description": "Specific line ID from get_sale_detail (preferred when an item appears multiple times)" },
+                                "item_id": { "type": "string", "description": "Item ID (updates all lines for this item on the sale)" },
+                                "hpp_value": { "type": "number", "description": "Corrected HPP per sold unit (in Rupiah, >= 0)" }
+                            },
+                            "required": ["hpp_value"]
+                        }
+                    }
+                },
+                "required": ["lines"]
+            }
+        }),
+        json!({
             "name": "get_sales_summary",
             "description": "Get sales summary (revenue, transaction count, discount, COGS, gross profit) between date_from and date_to (YYYY-MM-DD).",
             "annotations": { "readOnlyHint": true },
@@ -1334,22 +1388,26 @@ async fn create_single_item_smart(
     )
     .await?;
 
+    let mut saved_price: Option<f64> = None;
     if let Some(price) = args.get("price").and_then(|v| v.as_f64()) {
         if price >= 0.0 {
-            let _ = crate::commands::items::set_item_price(
+            crate::commands::items::set_item_price(
                 item.id.clone(),
                 unit.id.clone(),
                 "regular".to_string(),
                 price,
                 state.clone(),
             )
-            .await;
+            .await?;
+            saved_price = Some(price);
         }
     }
 
+    let mut saved_wholesale: Option<f64> = None;
     if let Some(wp) = args.get("wholesale_price").and_then(|v| v.as_f64()) {
         if wp > 0.0 {
-            let _ = crate::commands::items::update_item_wholesale_price(item.id.clone(), wp, state.clone()).await;
+            crate::commands::items::update_item_wholesale_price(item.id.clone(), wp, state.clone()).await?;
+            saved_wholesale = Some(wp);
         }
     }
 
@@ -1360,7 +1418,7 @@ async fn create_single_item_smart(
                 .and_then(|v| v.as_str())
                 .unwrap_or(default_branch)
                 .to_string();
-            let _ = crate::commands::inventory::set_initial_stock(
+            crate::commands::inventory::set_initial_stock(
                 item.id.clone(),
                 unit.id.clone(),
                 branch,
@@ -1369,7 +1427,7 @@ async fn create_single_item_smart(
                 Some("Initial stock via MCP".to_string()),
                 state.clone(),
             )
-            .await;
+            .await?;
         }
     }
 
@@ -1379,7 +1437,10 @@ async fn create_single_item_smart(
         "name": item.name,
         "barcode": item.barcode,
         "base_unit_id": unit.id,
-        "unit_name": unit.unit_name
+        "unit_name": unit.unit_name,
+        "price": saved_price,
+        "cost_price": cost_price,
+        "wholesale_price": saved_wholesale
     }))
 }
 
@@ -1701,6 +1762,38 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
                 sales.truncate(limit as usize);
             }
             Ok(serde_json::to_value(sales).unwrap_or_default())
+        }
+        "get_sale_detail" => {
+            let sale_id = crate::commands::sales::resolve_sale_id(
+                &ctx.pool,
+                args.get("sale_id").and_then(|v| v.as_str()),
+                args.get("transaction_no").and_then(|v| v.as_str()),
+            )
+            .await?;
+            let detail = crate::commands::sales::get_sale_detail_pool(&ctx.pool, &sale_id).await?;
+            Ok(serde_json::to_value(detail).unwrap_or_default())
+        }
+        "reprint_receipt" => {
+            crate::commands::receipt::reprint_receipt_pool(
+                &ctx.pool,
+                args.get("sale_id").and_then(|v| v.as_str()),
+                args.get("transaction_no").and_then(|v| v.as_str()),
+                args.get("printer_name").and_then(|v| v.as_str()),
+                args.get("open_drawer").and_then(|v| v.as_bool()).unwrap_or(false),
+            )
+            .await
+        }
+        "correct_sale_hpp" => {
+            let lines_val = args.get("lines").ok_or("lines array is required")?;
+            let lines: Vec<crate::commands::sales::CorrectSaleHppLine> =
+                serde_json::from_value(lines_val.clone()).map_err(|e| format!("Invalid lines: {}", e))?;
+            crate::commands::sales::correct_sale_hpp_pool(
+                &ctx.pool,
+                args.get("sale_id").and_then(|v| v.as_str()),
+                args.get("transaction_no").and_then(|v| v.as_str()),
+                lines,
+            )
+            .await
         }
         "get_sales_summary" => {
             let df = args.get("date_from").and_then(|v| v.as_str()).ok_or("date_from is required")?.to_string();

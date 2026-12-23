@@ -743,6 +743,12 @@ async fn handle_lan_rpc(
             let id: String = p.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
             crate::commands::sales::delete_sale(id, state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
         }
+        "correct_sale_hpp" => {
+            let sale_id: Option<String> = p.get("saleId").or_else(|| p.get("sale_id")).and_then(|v| v.as_str()).map(String::from);
+            let transaction_no: Option<String> = p.get("transactionNo").or_else(|| p.get("transaction_no")).and_then(|v| v.as_str()).map(String::from);
+            let lines: Vec<crate::commands::sales::CorrectSaleHppLine> = p.get("lines").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+            crate::commands::sales::correct_sale_hpp(sale_id, transaction_no, lines, state).await
+        }
 
         // --- INVENTORY ---
         "get_stock_overview" => {

@@ -6,6 +6,7 @@ pub mod items;
 pub mod masters;
 pub mod promos;
 pub mod purchasing;
+pub mod receipt;
 pub mod reports;
 pub mod sales;
 pub mod auth;

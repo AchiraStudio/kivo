@@ -101,13 +101,14 @@ pub fn item_patch_props() -> Value {
         "is_active": { "type": "boolean" },
         "unit_prices": {
             "type": "array",
-            "description": "Prices per unit and customer tier. Identify the unit by unit_id or unit_name.",
+            "description": "Prices per unit and customer tier. Identify the unit by unit_id or unit_name. Pass price: null or delete: true to remove a tier price row (e.g. clear member/vip price).",
             "items": { "type": "object", "properties": {
                 "unit_id": { "type": "string" },
                 "unit_name": { "type": "string" },
                 "customer_tier": { "type": "string", "enum": ["regular", "member", "vip"], "description": "Default regular" },
-                "price": { "type": "number" }
-            }, "required": ["price"] }
+                "price": { "type": ["number", "null"], "description": "Selling price, or null to delete this tier price" },
+                "delete": { "type": "boolean", "description": "Set true to delete this tier price row" }
+            } }
         },
         "price_tiers": {
             "type": "array",
@@ -767,7 +768,8 @@ async fn apply_patch(
             if !["regular", "member", "vip"].contains(&tier.as_str()) {
                 return Err(format!("unit_prices: invalid customer_tier '{}'", tier));
             }
-            let price = non_negative(arg_f64(entry, "price").ok_or("unit_prices: price is required")?, "unit_prices.price")?;
+            let want_delete = entry.get("delete").and_then(|v| v.as_bool()).unwrap_or(false)
+                || entry.get("price").is_some_and(|v| v.is_null());
             let unit_id = if let Some(u) = arg_str(entry, "unit_id").filter(|s| !s.is_empty()) {
                 u
             } else if let Some(un) = arg_str(entry, "unit_name").filter(|s| !s.is_empty()) {
@@ -795,12 +797,30 @@ async fn apply_patch(
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(|e| e.to_string())?;
-            upsert_price(conn, &item_id, &unit_id, &tier, price).await?;
-            extra.push((
-                format!("unit_price[{}/{}]", unit_name, tier),
-                old.map(Value::from).unwrap_or(Value::Null),
-                json!(price),
-            ));
+            if want_delete {
+                if old.is_some() {
+                    sqlx::query("DELETE FROM item_prices WHERE item_id = ? AND unit_id = ? AND customer_tier = ?")
+                        .bind(&item_id)
+                        .bind(&unit_id)
+                        .bind(&tier)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    extra.push((
+                        format!("unit_price[{}/{}]", unit_name, tier),
+                        old.map(Value::from).unwrap_or(Value::Null),
+                        Value::Null,
+                    ));
+                }
+            } else {
+                let price = non_negative(arg_f64(entry, "price").ok_or("unit_prices: price is required (or pass price: null / delete: true to remove)")?, "unit_prices.price")?;
+                upsert_price(conn, &item_id, &unit_id, &tier, price).await?;
+                extra.push((
+                    format!("unit_price[{}/{}]", unit_name, tier),
+                    old.map(Value::from).unwrap_or(Value::Null),
+                    json!(price),
+                ));
+            }
         }
     }
 
@@ -2159,6 +2179,28 @@ mod tests {
         assert_eq!(tiers, 2);
         let box_price: f64 = sqlx::query_scalar("SELECT price FROM item_prices WHERE unit_id='box_a' AND customer_tier='member'").fetch_one(&pool).await.unwrap();
         assert_eq!(box_price, 16000.0);
+
+        // Deleting customer tier prices via price: null and delete: true removes the rows cleanly.
+        let mut conn = pool.acquire().await.unwrap();
+        let set_vip = apply_patch(&mut conn, &json!({
+            "item_id": "a",
+            "unit_prices": [{ "customer_tier": "vip", "price": 1700 }]
+        }), &NameIds::default()).await.unwrap();
+        assert_eq!(set_vip.len(), 1);
+        let del_changes = apply_patch(&mut conn, &json!({
+            "item_id": "a",
+            "unit_prices": [
+                { "unit_name": "box", "customer_tier": "member", "price": null },
+                { "customer_tier": "vip", "delete": true }
+            ]
+        }), &NameIds::default()).await.unwrap();
+        drop(conn);
+        assert_eq!(del_changes.len(), 2);
+        assert!(del_changes.iter().all(|c| c["to"].is_null()));
+        let remaining_member: Option<f64> = sqlx::query_scalar("SELECT price FROM item_prices WHERE unit_id='box_a' AND customer_tier='member'").fetch_optional(&pool).await.unwrap();
+        let remaining_vip: Option<f64> = sqlx::query_scalar("SELECT price FROM item_prices WHERE item_id='a' AND customer_tier='vip'").fetch_optional(&pool).await.unwrap();
+        assert_eq!(remaining_member, None);
+        assert_eq!(remaining_vip, None);
 
         // Validation: negative price and a typo'd field are rejected without touching the row.
         let mut conn = pool.acquire().await.unwrap();

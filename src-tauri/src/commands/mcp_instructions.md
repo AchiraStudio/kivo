@@ -27,9 +27,13 @@ also readable as the resource `kivo://docs/instructions`.
 
 ## Choosing the right tool
 - Find things: `search_items` (use `fields` to keep payloads small), `get_item_detail`.
-- Change ONE item: `update_item` (also handles unit prices and price tiers).
+- Change ONE item: `update_item` (also handles `unit_prices` — pass `price: null` or `delete: true` to remove a member/vip tier price — and `price_tiers`).
 - Change MANY items: `bulk_update_items`. **Always run with `dry_run: true` first** for
   `adjust` operations, show the preview to the user, then repeat with `dry_run: false`.
+- Sales & receipts: `get_sales` lists headers, `get_sale_detail` returns line items and HPP per sale
+  (accepts `sale_id` or `transaction_no`), `reprint_receipt` prints a completed receipt to the store
+  printer, and `correct_sale_hpp` fixes HPP on completed sale lines (also updating stock ledger and
+  COGS journal entries).
 - Stock: `adjust_stock` for one correction, `bulk_stock_opname` for a counted inventory,
   `receive_goods_direct` for supplier deliveries (this also updates cost).
 - Documents on PC: `get_file_content` reads Excel (`.xlsx`, `.xls`, `.ods`), PDF text, Word (`.docx`),

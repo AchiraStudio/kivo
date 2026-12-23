@@ -378,6 +378,8 @@ fn tool_title(tool: &str) -> String {
         "receive_goods_direct" => "Terima barang langsung".into(),
         "create_sale" => "Catat penjualan".into(),
         "delete_sale" => "Hapus transaksi penjualan".into(),
+        "reprint_receipt" => "Cetak ulang struk".into(),
+        "correct_sale_hpp" => "Koreksi HPP transaksi".into(),
         "create_promo" => "Buat promo".into(),
         "toggle_promo_active" => "Aktifkan/nonaktifkan promo".into(),
         "delete_promo" => "Hapus promo".into(),

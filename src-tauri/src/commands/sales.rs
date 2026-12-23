@@ -532,14 +532,46 @@ pub async fn get_sales(branch_id: String, customer_id: Option<String>, state: St
     }
 }
 
-#[tauri::command]
-pub async fn get_sale_detail(
-    id: String,
-    state: State<'_, AppState>,
+pub(crate) async fn resolve_sale_id(
+    pool: &sqlx::SqlitePool,
+    sale_id: Option<&str>,
+    transaction_no: Option<&str>,
+) -> Result<String, String> {
+    if let Some(id) = sale_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let found: Option<String> = sqlx::query_scalar("SELECT id FROM sales WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(found) = found {
+            return Ok(found);
+        }
+        // Fallback: callers sometimes pass transaction_no in sale_id.
+        let by_no: Option<String> = sqlx::query_scalar("SELECT id FROM sales WHERE transaction_no = ? LIMIT 1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        return by_no.ok_or_else(|| format!("Transaksi '{}' tidak ditemukan.", id));
+    }
+    if let Some(no) = transaction_no.map(str::trim).filter(|s| !s.is_empty()) {
+        let found: Option<String> = sqlx::query_scalar("SELECT id FROM sales WHERE transaction_no = ? LIMIT 1")
+            .bind(no)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        return found.ok_or_else(|| format!("Transaksi '{}' tidak ditemukan.", no));
+    }
+    Err("sale_id atau transaction_no harus diisi.".to_string())
+}
+
+pub(crate) async fn get_sale_detail_pool(
+    pool: &sqlx::SqlitePool,
+    id: &str,
 ) -> Result<crate::db::models::sales::SaleDetail, String> {
-    let sale = sqlx::query_as::<_, Sale>("SELECT * FROM sales WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&state.db_pool)
+    let mut sale = sqlx::query_as::<_, Sale>("SELECT * FROM sales WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -550,23 +582,25 @@ pub async fn get_sale_detail(
            LEFT JOIN item_units u ON sl.unit_id = u.id
            WHERE sl.sale_id = ?"#,
     )
-    .bind(&id)
-    .fetch_all(&state.db_pool)
+    .bind(id)
+    .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
+
+    sale.total_cogs = Some(lines.iter().map(|l| l.qty * l.hpp_value).sum());
 
     let payments = sqlx::query_as::<_, crate::db::models::sales::SalePayment>(
         "SELECT * FROM sale_payments WHERE sale_id = ? ORDER BY created_at ASC",
     )
-    .bind(&id)
-    .fetch_all(&state.db_pool)
+    .bind(id)
+    .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
 
     let cashier_name: Option<String> = if let Some(ref uid) = sale.user_id {
         sqlx::query_scalar("SELECT name FROM users WHERE id = ?")
             .bind(uid)
-            .fetch_optional(&state.db_pool)
+            .fetch_optional(pool)
             .await
             .unwrap_or(None)
     } else {
@@ -579,6 +613,14 @@ pub async fn get_sale_detail(
         payments,
         cashier_name,
     })
+}
+
+#[tauri::command]
+pub async fn get_sale_detail(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<crate::db::models::sales::SaleDetail, String> {
+    get_sale_detail_pool(&state.db_pool, &id).await
 }
 
 #[tauri::command]
@@ -722,5 +764,297 @@ pub async fn delete_sale(
     tx.commit().await.map_err(|e| e.to_string())?;
     crate::commands::lan::notify_mutation("sales");
     Ok(())
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct CorrectSaleHppLine {
+    pub sale_line_id: Option<String>,
+    pub item_id: Option<String>,
+    pub hpp_value: f64,
+}
+
+pub(crate) async fn correct_sale_hpp_pool(
+    pool: &sqlx::SqlitePool,
+    sale_id: Option<&str>,
+    transaction_no: Option<&str>,
+    lines: Vec<CorrectSaleHppLine>,
+) -> Result<serde_json::Value, String> {
+    if lines.is_empty() {
+        return Err("Minimal 1 baris koreksi HPP harus diisi.".to_string());
+    }
+    for line in &lines {
+        if !line.hpp_value.is_finite() || line.hpp_value < 0.0 {
+            return Err(format!("Nilai HPP tidak valid: {}", line.hpp_value));
+        }
+        let has_line = line.sale_line_id.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_item = line.item_id.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if !has_line && !has_item {
+            return Err("Setiap baris koreksi harus menyertakan sale_line_id atau item_id.".to_string());
+        }
+    }
+
+    let resolved_id = resolve_sale_id(pool, sale_id, transaction_no).await?;
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+    let tx_no: String = sqlx::query_scalar("SELECT transaction_no FROM sales WHERE id = ?")
+        .bind(&resolved_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let existing: Vec<(String, String, String, f64, f64)> = sqlx::query_as(
+        "SELECT id, item_id, unit_id, qty, hpp_value FROM sale_lines WHERE sale_id = ?",
+    )
+    .bind(&resolved_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let old_total_cogs: f64 = existing.iter().map(|(_, _, _, qty, hpp)| qty * hpp).sum();
+    let mut changes: Vec<serde_json::Value> = Vec::new();
+
+    for req in &lines {
+        let targets: Vec<&(String, String, String, f64, f64)> = if let Some(lid) = req.sale_line_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            existing.iter().filter(|(id, _, _, _, _)| id == lid).collect()
+        } else if let Some(iid) = req.item_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            existing.iter().filter(|(_, item_id, _, _, _)| item_id == iid).collect()
+        } else {
+            Vec::new()
+        };
+
+        if targets.is_empty() {
+            return Err(format!(
+                "Baris item tidak ditemukan pada transaksi {} ({:?} / {:?}).",
+                tx_no, req.sale_line_id, req.item_id
+            ));
+        }
+
+        for (line_id, item_id, unit_id, qty, old_hpp) in targets {
+            sqlx::query("UPDATE sale_lines SET hpp_value = ? WHERE id = ?")
+                .bind(req.hpp_value)
+                .bind(line_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+
+            // Keep matching outbound stock_ledger row in sync so ledger HPP reports match too.
+            let _ = sqlx::query(
+                "UPDATE stock_ledger SET hpp_value = ?
+                 WHERE source_type = 'sale' AND source_id = ? AND item_id = ? AND unit_id = ?",
+            )
+            .bind(req.hpp_value)
+            .bind(&resolved_id)
+            .bind(item_id)
+            .bind(unit_id)
+            .execute(&mut *tx)
+            .await;
+
+            changes.push(serde_json::json!({
+                "sale_line_id": line_id,
+                "item_id": item_id,
+                "qty": qty,
+                "old_hpp": old_hpp,
+                "new_hpp": req.hpp_value,
+                "old_line_cogs": qty * old_hpp,
+                "new_line_cogs": qty * req.hpp_value
+            }));
+        }
+    }
+
+    let new_total_cogs: f64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(qty * hpp_value), 0.0) FROM sale_lines WHERE sale_id = ?",
+    )
+    .bind(&resolved_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Sync COGS & Inventory journal lines on the sale's journal entry so P&L and Balance Sheet stay balanced.
+    let journal_entry_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM journal_entries WHERE source_type = 'sale' AND source_id = ? LIMIT 1",
+    )
+    .bind(&resolved_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap_or(None);
+
+    let mut journal_updated = false;
+    if let Some(entry_id) = journal_entry_id {
+        sqlx::query(
+            "DELETE FROM journal_lines WHERE journal_entry_id = ? AND account_id IN ('acc_cogs', 'acc_inv')",
+        )
+        .bind(&entry_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if new_total_cogs > 0.0 {
+            let _ = sqlx::query(
+                "INSERT OR IGNORE INTO accounts (id, code, name, type, parent_id, normal_balance, is_system, is_active) VALUES
+                 ('acc_inv',  '1-1200', 'Persediaan', 'asset',   NULL, 'debit', 1, 1),
+                 ('acc_cogs', '5-5000', 'HPP',        'expense', NULL, 'debit', 1, 1)",
+            )
+            .execute(&mut *tx)
+            .await;
+
+            sqlx::query(
+                "INSERT INTO journal_lines (id, journal_entry_id, account_id, debit, credit, notes) VALUES (?, ?, 'acc_cogs', ?, 0.0, 'Cost of Goods Sold')",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&entry_id)
+            .bind(new_total_cogs)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            sqlx::query(
+                "INSERT INTO journal_lines (id, journal_entry_id, account_id, debit, credit, notes) VALUES (?, ?, 'acc_inv', 0.0, ?, 'Inventory Out')",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&entry_id)
+            .bind(new_total_cogs)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        journal_updated = true;
+    }
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    crate::commands::lan::notify_mutation("sales");
+
+    Ok(serde_json::json!({
+        "sale_id": resolved_id,
+        "transaction_no": tx_no,
+        "old_total_cogs": old_total_cogs,
+        "new_total_cogs": new_total_cogs,
+        "cogs_delta": new_total_cogs - old_total_cogs,
+        "journal_updated": journal_updated,
+        "changes": changes
+    }))
+}
+
+#[tauri::command]
+pub async fn correct_sale_hpp(
+    sale_id: Option<String>,
+    transaction_no: Option<String>,
+    lines: Vec<CorrectSaleHppLine>,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    correct_sale_hpp_pool(&state.db_pool, sale_id.as_deref(), transaction_no.as_deref(), lines).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn sales_pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        for sql in [
+            "CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT)",
+            "CREATE TABLE items (id TEXT PRIMARY KEY, name TEXT)",
+            "CREATE TABLE item_units (id TEXT PRIMARY KEY, unit_name TEXT)",
+            "CREATE TABLE sales (id TEXT PRIMARY KEY, transaction_no TEXT, branch_id TEXT, customer_id TEXT, user_id TEXT, total_amount REAL, discount_amount REAL, tax_amount REAL, grand_total REAL, status TEXT, price_type TEXT, notes TEXT, created_at TEXT)",
+            "CREATE TABLE sale_lines (id TEXT PRIMARY KEY, sale_id TEXT, item_id TEXT, unit_id TEXT, qty REAL, price_type TEXT, price REAL, discount_amount REAL, subtotal REAL, hpp_value REAL, notes TEXT)",
+            "CREATE TABLE sale_payments (id TEXT PRIMARY KEY, sale_id TEXT, amount REAL, method TEXT, reference TEXT, created_at TEXT)",
+            "CREATE TABLE stock_ledger (id TEXT PRIMARY KEY, item_id TEXT, unit_id TEXT, branch_id TEXT, qty_change REAL, direction TEXT, source_type TEXT, source_id TEXT, hpp_value REAL)",
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY, code TEXT, name TEXT, type TEXT, parent_id TEXT, normal_balance TEXT, is_system INTEGER, is_active INTEGER)",
+            "CREATE TABLE journal_entries (id TEXT PRIMARY KEY, entry_no TEXT, date TEXT, description TEXT, source_type TEXT, source_id TEXT, branch_id TEXT)",
+            "CREATE TABLE journal_lines (id TEXT PRIMARY KEY, journal_entry_id TEXT, account_id TEXT, debit REAL, credit REAL, notes TEXT)",
+            "INSERT INTO users VALUES ('u1', 'Kasir 1')",
+            "INSERT INTO items VALUES ('item_preg', 'PREGABALIN 150 MG')",
+            "INSERT INTO item_units VALUES ('u_pcs', 'PCS')",
+            "INSERT INTO sales VALUES ('sale_1', '0712/KSR/2612', 'branch_001', NULL, 'u1', 94000, 0, 0, 94000, 'completed', 'retail', NULL, '2026-12-14 10:00:00')",
+            "INSERT INTO sale_lines VALUES ('sl_1', 'sale_1', 'item_preg', 'u_pcs', 14, 'retail', 6714.28, 0, 94000, 62000, NULL)",
+            "INSERT INTO sale_payments VALUES ('sp_1', 'sale_1', 94000, 'cash', NULL, '2026-12-14 10:00:00')",
+            "INSERT INTO stock_ledger VALUES ('st_1', 'item_preg', 'u_pcs', 'branch_001', 14, 'out', 'sale', 'sale_1', 62000)",
+            "INSERT INTO journal_entries VALUES ('je_1', '0001/JV/2612', '2026-12-14 10:00:00', 'Sale 0712/KSR/2612', 'sale', 'sale_1', 'branch_001')",
+            "INSERT INTO journal_lines VALUES ('jl_sales', 'je_1', 'acc_sales', 0, 94000, 'Sales Revenue')",
+            "INSERT INTO journal_lines VALUES ('jl_kas', 'je_1', 'acc_kas', 94000, 0, 'Payment Received')",
+            "INSERT INTO journal_lines VALUES ('jl_cogs', 'je_1', 'acc_cogs', 868000, 0, 'Cost of Goods Sold')",
+            "INSERT INTO journal_lines VALUES ('jl_inv', 'je_1', 'acc_inv', 0, 868000, 'Inventory Out')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        pool
+    }
+
+    #[tokio::test]
+    async fn correct_sale_hpp_updates_lines_ledger_and_balances_journal() {
+        let pool = sales_pool().await;
+
+        let detail = get_sale_detail_pool(&pool, "sale_1").await.unwrap();
+        assert_eq!(detail.sale.total_cogs, Some(868000.0));
+
+        // Fix Pregabalin HPP by transaction_no + item_id (from 62000 -> 4428.57)
+        let res = correct_sale_hpp_pool(
+            &pool,
+            None,
+            Some("0712/KSR/2612"),
+            vec![CorrectSaleHppLine {
+                sale_line_id: None,
+                item_id: Some("item_preg".into()),
+                hpp_value: 4428.57,
+            }],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res["old_total_cogs"].as_f64().unwrap(), 868000.0);
+        let new_cogs = res["new_total_cogs"].as_f64().unwrap();
+        assert!((new_cogs - 61999.98).abs() < 0.01);
+        assert_eq!(res["journal_updated"], true);
+
+        let ledger_hpp: f64 = sqlx::query_scalar("SELECT hpp_value FROM stock_ledger WHERE id = 'st_1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!((ledger_hpp - 4428.57).abs() < 1e-6);
+
+        let (sum_debit, sum_credit): (f64, f64) = sqlx::query_as(
+            "SELECT SUM(debit), SUM(credit) FROM journal_lines WHERE journal_entry_id = 'je_1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!((sum_debit - sum_credit).abs() < 0.01, "journal must stay balanced");
+        assert!((sum_debit - (94000.0 + new_cogs)).abs() < 0.01);
+
+        // Zeroing HPP removes COGS/Inventory lines cleanly without breaking balance.
+        correct_sale_hpp_pool(
+            &pool,
+            Some("sale_1"),
+            None,
+            vec![CorrectSaleHppLine {
+                sale_line_id: Some("sl_1".into()),
+                item_id: None,
+                hpp_value: 0.0,
+            }],
+        )
+        .await
+        .unwrap();
+        let cogs_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM journal_lines WHERE journal_entry_id = 'je_1' AND account_id IN ('acc_cogs', 'acc_inv')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(cogs_rows, 0);
+
+        // Negative HPP is rejected.
+        let bad = correct_sale_hpp_pool(
+            &pool,
+            Some("sale_1"),
+            None,
+            vec![CorrectSaleHppLine {
+                sale_line_id: Some("sl_1".into()),
+                item_id: None,
+                hpp_value: -100.0,
+            }],
+        )
+        .await;
+        assert!(bad.is_err());
+    }
 }
 

@@ -585,6 +585,21 @@ export function installMockHost(): MockHost {
       bump();
       return null;
     },
+    correct_sale_hpp: (p) => {
+      const s = byId(db.sales, p.saleId || p.sale_id);
+      const lines = (p.lines as Row[]) || [];
+      let oldCogs = 0;
+      let newCogs = 0;
+      db.saleLines.filter((l) => l.sale_id === s?.id).forEach((l) => {
+        oldCogs += Number(l.qty) * Number(l.hpp_value || 0);
+        const hit = lines.find((u) => (u.sale_line_id && u.sale_line_id === l.id) || (u.item_id && u.item_id === l.item_id));
+        if (hit) l.hpp_value = Number(hit.hpp_value);
+        newCogs += Number(l.qty) * Number(l.hpp_value || 0);
+      });
+      if (s) s.total_cogs = newCogs;
+      bump();
+      return { sale_id: s?.id || '', transaction_no: s?.transaction_no || '', old_total_cogs: oldCogs, new_total_cogs: newCogs, cogs_delta: newCogs - oldCogs, journal_updated: true };
+    },
     create_sale_return: () => null,
 
     // --- promos ---

@@ -151,6 +151,7 @@ pub fn rule(command: &str) -> Option<Rule> {
         "create_sale" => Any(&["sales.create"]),
         "create_sale_return" => Any(&["sales.return"]),
         "delete_sale" => Any(&["sales.delete"]),
+        "correct_sale_hpp" => Any(&["accounting.manage", "sales.delete"]),
         "kick_cash_drawer" | "lan_remote_kick_drawer" => Any(&["sales.cash_drawer", "sales.create"]),
 
         "add_item" => Any(&["items.create"]),

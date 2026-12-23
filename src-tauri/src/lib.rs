@@ -219,6 +219,7 @@ pub fn run() {
             commands::sales::get_next_transaction_no,
             commands::sales::open_cash_drawer,
             commands::sales::delete_sale,
+            commands::sales::correct_sale_hpp,
             // Phase 6
             commands::promos::get_promos,
             commands::promos::get_promo_detail,
@@ -310,6 +311,7 @@ pub fn run() {
             commands::maintenance::list_printers,
             commands::maintenance::kick_cash_drawer,
             commands::maintenance::print_raw_receipt,
+            commands::receipt::reprint_receipt,
             commands::admin::reset_db_specific,
             // Phase 11 - Local Network (LAN) Offline Discovery & Sync
             commands::lan::get_lan_status,
