@@ -428,8 +428,8 @@ async fn handle_mcp_rpc(
         "ping" => rpc_ok(id, json!({})),
         "tools/list" => {
             let mut tools = mcp_tool_definitions();
-            // Deleting a sale is only for Kivo AI, where every call waits for the user.
-            if !agent_run {
+            // Deleting a sale is only for Kivo AI runs whose user holds `sales.delete`.
+            if !super::agent_approval::may_delete_sales(&bearer) {
                 tools.retain(|t| t["name"] != "delete_sale");
             }
             if !full_access {

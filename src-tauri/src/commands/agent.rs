@@ -565,7 +565,7 @@ fn instructions(branch_id: &str, mode: &str) -> String {
     let branch: String = branch_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
     let mut text = format!(
         "You are Kivo AI, the assistant inside Kivo, a point-of-sale and inventory app for Indonesian shops. \
-         Use the kivo MCP tools for anything about this store. The active branch_id is {}. Money is in Rupiah. \
+         Use the Kivo MCP tools (use server kivo_ai when present, otherwise kivo) for anything about this store. The active branch_id is {}. Money is in Rupiah. \
          Reply in the language the user writes in, and keep it short and clear for a shop owner, not a programmer. \
          You can read files the user attaches or references by path on this PC: use the kivo get_file_content tool for Excel (.xlsx, .xls, .ods), Word (.docx), PowerPoint (.pptx), CSV, text, or PDF text, and use your native file reading tool (Read or read_file) for scanned/image PDFs, images, or visual verification. \
          You can change store data with the kivo tools. Just call the tool: Kivo itself shows the user what will change and asks for approval, so do not ask for permission in the chat first. \
@@ -722,7 +722,11 @@ fn codex_launch(
     Launch { cmd, stdin: Some(prompt), secret_file: None, cwd: None }
 }
 
-/// MCP servers the user set up for their own agy use. Kivo blocks all of them.
+/// Distinct server name used in per-run `.agents/mcp_config.json` so Antigravity never collides
+/// with (and falls back to) a user's global `~/.gemini/config/mcp_config.json` `"kivo"` entry.
+pub(crate) const AGY_MCP_SERVER: &str = "kivo_ai";
+
+/// MCP servers the user set up for their own agy use (including any global `"kivo"`). Kivo blocks all of them.
 fn other_agy_servers(app: &AppHandle) -> Vec<String> {
     let Ok(home) = app.path().home_dir() else {
         return Vec::new();
@@ -738,17 +742,23 @@ fn other_agy_servers(app: &AppHandle) -> Vec<String> {
         .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
         .filter_map(|v| v["mcpServers"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()))
         .flatten()
-        .filter(|name| name != "kivo")
+        .filter(|name| name != AGY_MCP_SERVER)
         .collect()
 }
 
 fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str]) -> Value {
-    // Allow Kivo MCP and reading files (attachments, PDFs, images, and any user-referenced PC file).
-    // Shell execution, file writes, and external URL execution stay denied in Chat.
-    let mut allow = vec!["mcp(kivo/*)".to_string(), "read_file(*)".to_string()];
-    let mut deny: Vec<String> = blocked_tools.iter().map(|t| format!("mcp(kivo/{})", t)).collect();
-    deny.extend(["command(*)", "write_file(*)", "execute_url(*)"].map(String::from));
-    deny.extend(other_servers.iter().map(|s| format!("mcp({}/*)", s)));
+    // Allow Kivo AI's per-run MCP server (`kivo_ai`) and reading files (attachments, PDFs, images,
+    // and any user-referenced PC file). Always deny global `"kivo"` so agy never bypasses Kivo AI's
+    // per-run approval/permission token, and keep shell execution / file writes denied in Chat.
+    let mut allow = vec![format!("mcp({}/*)", AGY_MCP_SERVER), "read_file(*)".to_string()];
+    let mut deny: Vec<String> = blocked_tools.iter().map(|t| format!("mcp({}/{})", AGY_MCP_SERVER, t)).collect();
+    deny.extend(["command(*)", "write_file(*)", "execute_url(*)", "mcp(kivo/*)"].map(String::from));
+    for s in other_servers {
+        let rule = format!("mcp({}/*)", s);
+        if !deny.contains(&rule) {
+            deny.push(rule);
+        }
+    }
     if web {
         allow.push("read_url(*)".into());
     } else {
@@ -758,15 +768,16 @@ fn agy_permissions(web: bool, other_servers: &[String], blocked_tools: &[&str]) 
 }
 
 /// Writes an isolated workspace `.agents/mcp_config.json` for a single Antigravity run or terminal.
-/// Workspace MCP configs take precedence over `~/.gemini/config/mcp_config.json`, so Kivo never
-/// mutates the user's global Antigravity MCP config.
+/// Uses server name `kivo_ai` instead of `kivo` because Antigravity merges global
+/// `~/.gemini/config/mcp_config.json` over identically named workspace entries, which previously
+/// caused Kivo AI calls to arrive with the global external token instead of the per-run token.
 pub(crate) fn write_agy_workspace_mcp(run_dir: &Path, mcp: &(String, String)) -> Result<PathBuf, String> {
     let agents_dir = run_dir.join(".agents");
     std::fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
     let file = agents_dir.join("mcp_config.json");
     let body = json!({
         "mcpServers": {
-            "kivo": {
+            AGY_MCP_SERVER: {
                 "serverUrl": mcp.0,
                 "headers": {
                     "Authorization": format!("Bearer {}", mcp.1)
@@ -1672,9 +1683,11 @@ fn apply_agy(session: &mut Session, event: &Value) {
                 let id = format!("step-{}", step["step_index"]);
                 let info = &step["tool_info"]["parameters"];
                 let (name, detail) = if step["tool_name"] == "call_mcp_tool" {
+                    let server = info["ServerName"].as_str().unwrap_or_default();
+                    let normalized = if server == AGY_MCP_SERVER { "kivo" } else { server };
                     let name = format!(
                         "mcp__{}__{}",
-                        info["ServerName"].as_str().unwrap_or_default(),
+                        normalized,
                         info["ToolName"].as_str().unwrap_or_default()
                     );
                     (name, describe(&info["Arguments"]))
@@ -2039,8 +2052,8 @@ mod tests {
         assert_eq!(
             settings(&list),
             json!({ "permissions": {
-                "allow": ["mcp(kivo/*)", "read_file(*)"],
-                "deny": ["command(*)", "write_file(*)", "execute_url(*)", "mcp(other/*)", "read_url(*)"],
+                "allow": ["mcp(kivo_ai/*)", "read_file(*)"],
+                "deny": ["command(*)", "write_file(*)", "execute_url(*)", "mcp(kivo/*)", "mcp(other/*)", "read_url(*)"],
             }})
         );
         assert!(launch.stdin.is_none());
@@ -2263,6 +2276,14 @@ mod tests {
         ]);
         assert_eq!(s.cli_id.as_deref(), Some("c1"));
         assert_eq!(summary(&s), ["tool:mcp__kivo__get_brands::done", "text:OK"]);
+
+        // Isolated workspace server name `kivo_ai` normalizes to `mcp__kivo__...` for the chat UI.
+        let s2 = run(Provider::Agy, &[
+            r#"{"event":"init","conversation_id":"c2","init":{}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"parameters":{"Arguments":{},"ServerName":"kivo_ai","ToolName":"delete_sale"}}}}"#,
+            r#"{"event":"result","result":{"conversation_id":"c2","status":"SUCCESS","response":"OK"}}"#,
+        ]);
+        assert_eq!(summary(&s2), ["tool:mcp__kivo__delete_sale::done"]);
     }
 
     #[test]
@@ -2346,7 +2367,7 @@ mod tests {
         let perms = agy_permissions(false, &["blender".into()], &["add_item"]);
         let deny = perms["permissions"]["deny"].to_string();
         let allow = perms["permissions"]["allow"].to_string();
-        for rule in ["command(*)", "write_file(*)", "execute_url(*)", "read_url(*)", "mcp(blender/*)", "mcp(kivo/add_item)"] {
+        for rule in ["command(*)", "write_file(*)", "execute_url(*)", "read_url(*)", "mcp(kivo/*)", "mcp(blender/*)", "mcp(kivo_ai/add_item)"] {
             assert!(deny.contains(rule), "missing deny {}", rule);
         }
         assert!(!deny.contains("read_file(*)"), "wildcard read_file deny overrides allow rules in agy");
@@ -2397,8 +2418,9 @@ mod tests {
         let cfg = write_agy_workspace_mcp(&run_dir, &mcp()).unwrap();
         assert!(cfg.ends_with(Path::new(".agents").join("mcp_config.json")));
         let body: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(body["mcpServers"]["kivo"]["serverUrl"], "http://127.0.0.1:3700/mcp");
-        assert_eq!(body["mcpServers"]["kivo"]["headers"]["Authorization"], "Bearer secret-token");
+        assert_eq!(body["mcpServers"]["kivo_ai"]["serverUrl"], "http://127.0.0.1:3700/mcp");
+        assert_eq!(body["mcpServers"]["kivo_ai"]["headers"]["Authorization"], "Bearer secret-token");
+        assert!(body["mcpServers"].get("kivo").is_none(), "must use distinct server name to avoid global kivo collision");
         assert_eq!(remove_stale_run_mcp_configs(&root.join("runs")), 1);
         assert!(!cfg.exists());
 

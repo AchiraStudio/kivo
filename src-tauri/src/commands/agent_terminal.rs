@@ -257,6 +257,13 @@ mod desktop {
                             let cfg = super::super::agent::write_agy_workspace_mcp(&run_dir, &mcp)?;
                             grants.file = Some(cfg);
                             launch_cwd = run_dir;
+                            let perms = serde_json::json!({
+                                "permissions": {
+                                    "allow": [format!("mcp({}/*)", super::super::agent::AGY_MCP_SERVER)],
+                                    "deny": ["mcp(kivo/*)"]
+                                }
+                            });
+                            cb.args(["--settings", &perms.to_string()]);
                             cb.arg("--add-dir");
                             cb.arg(&user_cwd);
                             if let Ok(home) = app.path().home_dir() {
