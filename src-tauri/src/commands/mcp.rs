@@ -1757,10 +1757,8 @@ async fn execute_mcp_tool(ctx: &McpHttpContext, name: &str, args: &Value) -> Res
             Ok(json!({ "deleted": true, "sale_id": sale_id, "transaction_no": no }))
         }
         "get_sales" => {
-            let mut sales = crate::commands::sales::get_sales(branch_id, None, state).await?;
-            if let Some(limit) = args.get("limit").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
-                sales.truncate(limit as usize);
-            }
+            let limit = args.get("limit").and_then(|v| v.as_i64()).filter(|&n| n > 0);
+            let sales = crate::commands::sales::get_sales(branch_id, None, None, limit, state).await?;
             Ok(serde_json::to_value(sales).unwrap_or_default())
         }
         "get_sale_detail" => {

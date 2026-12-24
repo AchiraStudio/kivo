@@ -9,6 +9,7 @@ import { toast } from '../ui/Toast';
 
 interface SaleDetailModalProps {
   saleId: string;
+  initialDetail?: SaleDetail;
   onClose: () => void;
 }
 
@@ -22,35 +23,40 @@ const PAYMENT_LABELS: Record<string, string> = {
 
 const formatRp = (n: number) => `Rp ${Math.round(n).toLocaleString('id-ID')}`;
 
-export default function SaleDetailModal({ saleId, onClose }: SaleDetailModalProps) {
+export default function SaleDetailModal({ saleId, initialDetail, onClose }: SaleDetailModalProps) {
   const { can } = usePermissions();
   const canSeeHpp = can('reports.view') || can('accounting.manage') || can('sales.delete');
   const canEditHpp = can('accounting.manage') || can('sales.delete');
 
-  const [detail, setDetail] = useState<SaleDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [detail, setDetail] = useState<SaleDetail | null>(initialDetail ?? null);
+  const [loading, setLoading] = useState(!initialDetail);
   const [error, setError] = useState<string | null>(null);
 
   const [editingHpp, setEditingHpp] = useState(false);
   const [hppDraft, setHppDraft] = useState<Record<string, string>>({});
   const [savingHpp, setSavingHpp] = useState(false);
 
-  const loadDetail = () => {
-    setLoading(true);
+  const loadDetail = (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     getSaleDetail(saleId)
       .then(d => setDetail(d))
       .catch(err => {
         console.error(err);
-        setError('Gagal memuat detail transaksi.');
+        if (!silent) setError('Gagal memuat detail transaksi.');
       })
       .finally(() => setLoading(false));
   };
 
   useEffect(() => {
     setEditingHpp(false);
+    if (initialDetail && initialDetail.sale.id === saleId) {
+      setDetail(initialDetail);
+      setLoading(false);
+      return;
+    }
     loadDetail();
-  }, [saleId]);
+  }, [saleId, initialDetail]);
 
   const startEditHpp = () => {
     if (!detail) return;

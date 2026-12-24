@@ -402,6 +402,19 @@ pub(crate) async fn run_migrations(pool: &SqlitePool) -> Result<(), String> {
         eprintln!("⚠️ Could not switch created_at defaults to local time: {}", e);
     }
 
+    // Performance indexes on foreign keys used by POS history, sale detail, reports and journals.
+    for sql in [
+        "CREATE INDEX IF NOT EXISTS idx_sale_lines_sale_id ON sale_lines(sale_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sale_lines_item_id ON sale_lines(item_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sale_payments_sale_id ON sale_payments(sale_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sale_returns_sale_id ON sale_returns(sale_id)",
+        "CREATE INDEX IF NOT EXISTS idx_journal_lines_entry_id ON journal_lines(journal_entry_id)",
+        "CREATE INDEX IF NOT EXISTS idx_purchase_lines_purchase_id ON purchase_lines(purchase_id)",
+        "CREATE INDEX IF NOT EXISTS idx_stock_ledger_source ON stock_ledger(source_type, source_id)",
+    ] {
+        let _ = sqlx::query(sql).execute(&mut *conn).await;
+    }
+
     // Re-enable foreign keys after all migrations have completed
     sqlx::query("PRAGMA foreign_keys=ON;")
         .execute(&mut *conn)

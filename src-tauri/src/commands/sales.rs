@@ -503,33 +503,188 @@ pub async fn create_sale(
     Ok(sale_id)
 }
 
-#[tauri::command]
-pub async fn get_sales(branch_id: String, customer_id: Option<String>, state: State<'_, AppState>) -> Result<Vec<Sale>, String> {
+pub(crate) async fn get_sales_pool(
+    pool: &sqlx::SqlitePool,
+    branch_id: String,
+    customer_id: Option<String>,
+    since: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<Sale>, String> {
     // create_sale stores a sale under the database's first branch when the requested branch does
     // not exist (e.g. a database imported from another PC with a different branch id). The UI
     // always asks for 'branch_001', so apply the same fallback here or those sales never show up.
-    let branch_id = resolve_existing_branch(&state.db_pool, branch_id).await;
-    let base_query = r#"
-        SELECT sales.*, 
-               COALESCE((SELECT SUM(qty * hpp_value) FROM sale_lines WHERE sale_id = sales.id), 0.0) as total_cogs
-        FROM sales
-    "#;
-    if let Some(cid) = customer_id {
-        let query = format!("{} WHERE branch_id = ? AND customer_id = ? ORDER BY COALESCE(datetime(created_at), created_at) DESC, rowid DESC", base_query);
-        sqlx::query_as::<_, Sale>(&query)
-            .bind(&branch_id)
-            .bind(&cid)
-            .fetch_all(&state.db_pool)
-            .await
-            .map_err(|e| e.to_string())
-    } else {
-        let query = format!("{} WHERE branch_id = ? ORDER BY COALESCE(datetime(created_at), created_at) DESC, rowid DESC", base_query);
-        sqlx::query_as::<_, Sale>(&query)
-            .bind(&branch_id)
-            .fetch_all(&state.db_pool)
-            .await
-            .map_err(|e| e.to_string())
+    let branch_id = resolve_existing_branch(pool, branch_id).await;
+    let since_clean = since.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let limit_clean = limit.filter(|&n| n > 0);
+
+    // Filter and limit sales FIRST so the COGS lookup only runs for the rows actually returned.
+    let mut inner = String::from("SELECT * FROM sales WHERE branch_id = ?");
+    if customer_id.is_some() {
+        inner.push_str(" AND customer_id = ?");
     }
+    if since_clean.is_some() {
+        inner.push_str(" AND COALESCE(datetime(created_at), created_at) >= datetime(?)");
+    }
+    inner.push_str(" ORDER BY COALESCE(datetime(created_at), created_at) DESC, rowid DESC");
+    if limit_clean.is_some() {
+        inner.push_str(" LIMIT ?");
+    }
+
+    let query = format!(
+        "SELECT s.*,
+                COALESCE((SELECT SUM(qty * hpp_value) FROM sale_lines WHERE sale_id = s.id), 0.0) as total_cogs
+         FROM ({}) s",
+        inner
+    );
+
+    let mut q = sqlx::query_as::<_, Sale>(&query).bind(&branch_id);
+    if let Some(ref cid) = customer_id {
+        q = q.bind(cid);
+    }
+    if let Some(ref s) = since_clean {
+        q = q.bind(s);
+    }
+    if let Some(lim) = limit_clean {
+        q = q.bind(lim);
+    }
+
+    q.fetch_all(pool).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_sales(
+    branch_id: String,
+    customer_id: Option<String>,
+    since: Option<String>,
+    limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<Sale>, String> {
+    get_sales_pool(&state.db_pool, branch_id, customer_id, since, limit).await
+}
+
+/// Fast batch history loader for POS Riwayat (F7): fetches sales in the requested window plus all
+/// their line items, payments, and cashier names in 4 indexed queries so opening and browsing
+/// transaction details is instant.
+pub(crate) async fn get_sales_history_pool(
+    pool: &sqlx::SqlitePool,
+    branch_id: String,
+    since: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<crate::db::models::sales::SaleDetail>, String> {
+    use std::collections::{HashMap, HashSet};
+
+    let branch_id = resolve_existing_branch(pool, branch_id).await;
+    let since_clean = since.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let limit_clean = limit.filter(|&n| n > 0);
+
+    let mut sql = String::from("SELECT * FROM sales WHERE branch_id = ?");
+    if since_clean.is_some() {
+        sql.push_str(" AND COALESCE(datetime(created_at), created_at) >= datetime(?)");
+    }
+    sql.push_str(" ORDER BY COALESCE(datetime(created_at), created_at) DESC, rowid DESC");
+    if limit_clean.is_some() {
+        sql.push_str(" LIMIT ?");
+    }
+
+    let mut q = sqlx::query_as::<_, Sale>(&sql).bind(&branch_id);
+    if let Some(ref s) = since_clean {
+        q = q.bind(s);
+    }
+    if let Some(lim) = limit_clean {
+        q = q.bind(lim);
+    }
+    let sales = q.fetch_all(pool).await.map_err(|e| e.to_string())?;
+    if sales.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let sale_ids: Vec<String> = sales.iter().map(|s| s.id.clone()).collect();
+    let mut lines_by_sale: HashMap<String, Vec<crate::db::models::sales::SaleLine>> = HashMap::new();
+    let mut payments_by_sale: HashMap<String, Vec<crate::db::models::sales::SalePayment>> = HashMap::new();
+
+    // Chunk IN (...) clauses to stay well below SQLite's bind parameter limit.
+    for chunk in sale_ids.chunks(400) {
+        let placeholders = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
+
+        let lines_sql = format!(
+            "SELECT sl.*, i.name as item_name, u.unit_name
+             FROM sale_lines sl
+             LEFT JOIN items i ON sl.item_id = i.id
+             LEFT JOIN item_units u ON sl.unit_id = u.id
+             WHERE sl.sale_id IN ({})",
+            placeholders
+        );
+        let mut lq = sqlx::query_as::<_, crate::db::models::sales::SaleLine>(&lines_sql);
+        for id in chunk {
+            lq = lq.bind(id);
+        }
+        let rows = lq.fetch_all(pool).await.map_err(|e| e.to_string())?;
+        for row in rows {
+            lines_by_sale.entry(row.sale_id.clone()).or_default().push(row);
+        }
+
+        let pay_sql = format!(
+            "SELECT * FROM sale_payments WHERE sale_id IN ({}) ORDER BY created_at ASC",
+            placeholders
+        );
+        let mut pq = sqlx::query_as::<_, crate::db::models::sales::SalePayment>(&pay_sql);
+        for id in chunk {
+            pq = pq.bind(id);
+        }
+        let pays = pq.fetch_all(pool).await.map_err(|e| e.to_string())?;
+        for pay in pays {
+            payments_by_sale.entry(pay.sale_id.clone()).or_default().push(pay);
+        }
+    }
+
+    let user_ids: Vec<String> = sales
+        .iter()
+        .filter_map(|s| s.user_id.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let mut cashier_names: HashMap<String, String> = HashMap::new();
+    if !user_ids.is_empty() {
+        for chunk in user_ids.chunks(400) {
+            let placeholders = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
+            let user_sql = format!("SELECT id, name FROM users WHERE id IN ({})", placeholders);
+            let mut uq = sqlx::query_as::<_, (String, String)>(&user_sql);
+            for uid in chunk {
+                uq = uq.bind(uid);
+            }
+            if let Ok(rows) = uq.fetch_all(pool).await {
+                for (uid, name) in rows {
+                    cashier_names.insert(uid, name);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(sales.len());
+    for mut sale in sales {
+        let lines = lines_by_sale.remove(&sale.id).unwrap_or_default();
+        let payments = payments_by_sale.remove(&sale.id).unwrap_or_default();
+        sale.total_cogs = Some(lines.iter().map(|l| l.qty * l.hpp_value).sum());
+        let cashier_name = sale.user_id.as_ref().and_then(|uid| cashier_names.get(uid).cloned());
+        out.push(crate::db::models::sales::SaleDetail {
+            sale,
+            lines,
+            payments,
+            cashier_name,
+        });
+    }
+
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn get_sales_history(
+    branch_id: String,
+    since: Option<String>,
+    limit: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::db::models::sales::SaleDetail>, String> {
+    get_sales_history_pool(&state.db_pool, branch_id, since, limit).await
 }
 
 pub(crate) async fn resolve_sale_id(
@@ -1055,6 +1210,55 @@ mod tests {
         )
         .await;
         assert!(bad.is_err());
+    }
+
+    #[tokio::test]
+    async fn sales_history_filters_by_since_and_batches_lines_and_payments() {
+        let pool = sales_pool().await;
+        sqlx::query("CREATE TABLE branches (id TEXT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO branches VALUES ('branch_001')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Add a newer sale on Dec 24; sale_1 is on Dec 14 and should be excluded by a 1-day cutoff.
+        sqlx::query(
+            "INSERT INTO sales VALUES ('sale_2', '0900/KSR/2612', 'branch_001', NULL, 'u1', 30000, 0, 0, 30000, 'completed', 'retail', NULL, '2026-12-24 09:30:00')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sale_lines VALUES ('sl_2', 'sale_2', 'item_preg', 'u_pcs', 2, 'retail', 15000, 0, 30000, 10000, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sale_payments VALUES ('sp_2', 'sale_2', 30000, 'qris', NULL, '2026-12-24 09:30:00')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let recent = get_sales_history_pool(&pool, "branch_001".into(), Some("2026-12-23 11:00:00".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(recent.len(), 1, "only transactions within the 1-day window are returned");
+        assert_eq!(recent[0].sale.id, "sale_2");
+        assert_eq!(recent[0].sale.total_cogs, Some(20000.0));
+        assert_eq!(recent[0].lines.len(), 1);
+        assert_eq!(recent[0].lines[0].item_name.as_deref(), Some("PREGABALIN 150 MG"));
+        assert_eq!(recent[0].payments.len(), 1);
+        assert_eq!(recent[0].cashier_name.as_deref(), Some("Kasir 1"));
+
+        let limited = get_sales_pool(&pool, "branch_001".into(), None, None, Some(1))
+            .await
+            .unwrap();
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].id, "sale_2");
     }
 }
 

@@ -723,7 +723,15 @@ async fn handle_lan_rpc(
         "get_sales" => {
             let branch_id: String = p.get("branchId").or_else(|| p.get("branch_id")).and_then(|v| v.as_str()).unwrap_or("branch_001").to_string();
             let customer_id: Option<String> = p.get("customerId").or_else(|| p.get("customer_id")).and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
-            crate::commands::sales::get_sales(branch_id, customer_id, state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
+            let since: Option<String> = p.get("since").and_then(|v| v.as_str()).map(String::from);
+            let limit: Option<i64> = p.get("limit").and_then(|v| v.as_i64());
+            crate::commands::sales::get_sales(branch_id, customer_id, since, limit, state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
+        }
+        "get_sales_history" => {
+            let branch_id: String = p.get("branchId").or_else(|| p.get("branch_id")).and_then(|v| v.as_str()).unwrap_or("branch_001").to_string();
+            let since: Option<String> = p.get("since").and_then(|v| v.as_str()).map(String::from);
+            let limit: Option<i64> = p.get("limit").and_then(|v| v.as_i64());
+            crate::commands::sales::get_sales_history(branch_id, since, limit, state).await.map(|d| serde_json::to_value(d).unwrap_or_default())
         }
         "get_sale_detail" => {
             let id: String = p.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();

@@ -236,11 +236,14 @@ export interface SaleLineInput { item_id: string; unit_id: string; qty: number; 
 export interface SalePaymentInput { amount: number; method: string; reference?: string; }
 export interface CreateSaleInput { branch_id: string; customer_id?: string; user_id?: string; total_amount: number; discount_amount: number; tax_amount: number; grand_total: number; price_type: string; notes?: string; lines: SaleLineInput[]; payments: SalePaymentInput[]; }
 export const createSale = async (input: CreateSaleInput): Promise<string> => invoke('create_sale', { input });
-export const getSales = async (branchId: string, customerId?: string): Promise<Sale[]> => invoke('get_sales', { branchId, customerId: customerId || null });
+export const getSales = async (branchId: string, customerId?: string, since?: string, limit?: number): Promise<Sale[]> =>
+  invoke('get_sales', { branchId, customerId: customerId || null, since: since || null, limit: limit || null });
 
 export interface SaleLine { id: string; sale_id: string; item_id: string; item_name?: string; unit_id: string; unit_name?: string; qty: number; price_type: string; price: number; discount_amount: number; subtotal: number; hpp_value: number; notes?: string; }
 export interface SalePayment { id: string; sale_id: string; amount: number; method: string; reference?: string; created_at: string; }
 export interface SaleDetail { sale: Sale; lines: SaleLine[]; payments: SalePayment[]; cashier_name?: string; }
+export const getSalesHistory = async (branchId: string, since?: string, limit?: number): Promise<SaleDetail[]> =>
+  invoke('get_sales_history', { branchId, since: since || null, limit: limit || null });
 export const getSaleDetail = async (id: string): Promise<SaleDetail> => invoke('get_sale_detail', { id });
 export interface CorrectSaleHppLine { sale_line_id?: string; item_id?: string; hpp_value: number; }
 export interface CorrectSaleHppResult {

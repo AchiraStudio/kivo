@@ -144,7 +144,7 @@ export default function Dashboard({ setActiveMenu }: DashboardProps) {
       ] = await Promise.all([
         getSalesSummary(branchId, dateRange.from, dateRange.to).catch(() => []),
         getSalesSummary(branchId, weekFromStr, todayStr).catch(() => []),
-        getSales(branchId).catch(() => []),
+        getSales(branchId, undefined, undefined, 20).catch(() => []),
         getTopSellingItems(branchId, dateRange.from, dateRange.to, 5).catch(() => []),
         getSalesByPaymentMethod(branchId, dateRange.from, dateRange.to).catch(() => []),
         getLowStockAlerts(branchId).catch(() => []),

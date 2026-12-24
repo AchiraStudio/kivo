@@ -490,15 +490,40 @@ export function installMockHost(): MockHost {
     // --- sales ---
     get_next_transaction_no: () => nextTrx(),
     get_sales: (p) => {
-      const rows = db.sales
-        .filter((s) => !p.customerId || s.customer_id === p.customerId)
-        .slice(-250)
+      const since = p.since ? String(p.since) : '';
+      const lim = Number(p.limit || 0);
+      let rows = db.sales
+        .filter((s) => (!p.customerId || s.customer_id === p.customerId) && (!since || String(s.created_at) >= since))
+        .slice()
         .reverse();
+      if (lim > 0) rows = rows.slice(0, lim);
+      else rows = rows.slice(0, 250);
       return rows.map(({ _cashier, _customer, _method, ...s }) => {
         void _cashier;
         void _customer;
         void _method;
         return s;
+      });
+    },
+    get_sales_history: (p) => {
+      const since = p.since ? String(p.since) : '';
+      const lim = Number(p.limit || 0);
+      let rows = db.sales
+        .filter((s) => !since || String(s.created_at) >= since)
+        .slice()
+        .reverse();
+      if (lim > 0) rows = rows.slice(0, lim);
+      return rows.map((s) => {
+        const { _cashier, _customer, _method, ...sale } = s;
+        void _customer;
+        void _method;
+        const lines = db.saleLines.filter((l) => l.sale_id === s.id);
+        return {
+          sale: { ...sale, total_cogs: lines.reduce((sum, l) => sum + Number(l.qty) * Number(l.hpp_value || 0), 0) },
+          lines,
+          payments: db.payments.filter((x) => x.sale_id === s.id),
+          cashier_name: _cashier || owner.name,
+        };
       });
     },
     get_sale_detail: (p) => {

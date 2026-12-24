@@ -214,6 +214,7 @@ pub fn run() {
             // Phase 5
             commands::sales::create_sale,
             commands::sales::get_sales,
+            commands::sales::get_sales_history,
             commands::sales::get_sale_detail,
             commands::sales::create_sale_return,
             commands::sales::get_next_transaction_no,

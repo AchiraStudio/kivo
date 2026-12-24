@@ -142,7 +142,7 @@ pub fn rule(command: &str) -> Option<Rule> {
         // What the till and the home screen read for every user, as on the desktop.
         "get_items_filtered" | "get_item" | "get_item_price_tiers" | "get_categories" | "get_brands" | "get_banks"
         | "get_settings" | "get_next_transaction_no" | "get_customers" | "get_promos" | "get_promo_detail"
-        | "calculate_discounts" | "get_sales" | "get_sale_detail" | "get_sales_summary" | "get_top_selling_items"
+        | "calculate_discounts" | "get_sales" | "get_sales_history" | "get_sale_detail" | "get_sales_summary" | "get_top_selling_items"
         | "get_sales_by_payment_method" | "get_low_stock_alerts" | "get_expiring_items" | "get_stock_valuation"
         | "get_stock_overview" | "get_users" | "get_permission_definitions" | "get_role_default_permissions"
         | "get_user_permissions" | "get_sync_status" | "get_lan_status" | "get_lan_peers" | "get_available_workspaces"
