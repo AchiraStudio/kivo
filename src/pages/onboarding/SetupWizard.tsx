@@ -29,6 +29,7 @@ import {
   Copy,
   CheckCheck,
   Plug,
+  Wifi,
 } from 'lucide-react';
 import {
   setSetting,
@@ -54,8 +55,9 @@ import TitleBar from '../../components/TitleBar';
 import { useTheme } from '../../components/ThemeProvider';
 import Select from '../../components/ui/Select';
 import Button from '../../components/ui/Button';
+import LanJoinSetup from './LanJoinSetup';
 
-type SetupMode = 'new' | 'join' | 'restore';
+type SetupMode = 'new' | 'lan' | 'join' | 'restore';
 
 interface SetupWizardProps {
   onComplete: () => void;
@@ -474,7 +476,7 @@ export default function SetupWizard({ onComplete, onCancel }: SetupWizardProps) 
     }
   };
 
-  const modeLabel = mode === 'new' ? 'Toko Baru' : mode === 'join' ? 'Gabung Workspace' : 'Pulihkan Cloud';
+  const modeLabel = mode === 'new' ? 'Toko Baru' : mode === 'lan' ? 'PC Kasir Tambahan' : mode === 'join' ? 'Gabung Workspace' : 'Pulihkan Cloud';
 
   return (
     <div className="h-[100dvh] w-full bg-background text-heading flex flex-col overflow-hidden select-none">
@@ -516,9 +518,10 @@ export default function SetupWizard({ onComplete, onCancel }: SetupWizardProps) 
                 <p className="text-xs text-dim mt-0.5">Pilih cara menyiapkan perangkat ini.</p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {[
                   { id: 'new' as const, icon: Store, title: 'Buat Toko Baru', desc: 'Data tersimpan lokal, siap offline.' },
+                  { id: 'lan' as const, icon: Wifi, title: 'Hubungkan ke PC Utama', desc: 'PC kasir tambahan, lewat Wi-Fi yang sama.' },
                   { id: 'join' as const, icon: Cloud, title: 'Gabung Workspace', desc: 'Hubungkan kasir ke toko yang ada.' },
                   { id: 'restore' as const, icon: Server, title: 'Pulihkan Cloud', desc: 'Unduh seluruh data dari Supabase.' },
                 ].map(opt => {
@@ -559,6 +562,11 @@ export default function SetupWizard({ onComplete, onCancel }: SetupWizardProps) 
                 </Button>
               </div>
             </div>
+          )}
+
+          {/* LAN: its own steps */}
+          {mode === 'lan' && step === 1 && (
+            <LanJoinSetup onBack={() => setStep(0)} replacesData={!!onCancel} />
           )}
 
           {/* NEW - STEP 1: Store Identity */}

@@ -351,6 +351,7 @@ pub async fn start_lan_http_server(pool: SqlitePool, app_handle: AppHandle, port
 
     let router = api_routes()
         .route("/api/lan/pair", post(handle_pair))
+        .route("/api/lan/pair_cashier", post(handle_pair_cashier))
         .fallback(handle_web_asset)
         .layer(axum::middleware::from_fn_with_state(pool.clone(), crate::commands::lan_auth::guard))
         // Outermost, so preflight requests are answered before the key check.
@@ -399,6 +400,15 @@ async fn handle_pair(
     Json(request): Json<crate::commands::lan_auth::PairRequest>,
 ) -> Response {
     crate::commands::lan_auth::handle_pair(&ctx.pool, &peer.ip().to_string(), request).await
+}
+
+async fn handle_pair_cashier(
+    AxumState(ctx): AxumState<ServerContext>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(request): Json<crate::commands::lan_auth::PairCashierRequest>,
+) -> Response {
+    let state = ctx.app_handle.state::<crate::AppState>();
+    crate::commands::lan_auth::handle_pair_cashier(&ctx.pool, &peer.ip().to_string(), request, state).await
 }
 
 /// Only the Kivo apps may call from another origin. The web app served by this PC needs no CORS.

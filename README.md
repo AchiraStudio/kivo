@@ -59,7 +59,8 @@ Catatan lengkap tiap versi: [GitHub Releases](https://github.com/AchiraStudio/ki
 | HP Android, satu Wi-Fi | Buka aplikasi Kivo, ketuk nama komputer kasir, ketik kode dari **Pengaturan ➔ Jaringan & Online**, lalu masuk dengan akun. |
 | HP atau tablet lewat browser | Buka alamat yang tampil di atas kode pada PC utama, ketik kodenya, lalu masuk. |
 | Dari luar toko | Nyalakan **akses online** di PC utama, lalu scan QR dari aplikasi Kivo. QR itu langsung masuk dengan akun Anda, jadi jangan dibagikan. |
-| PC kasir kedua | Tempel link dari PC utama di **Pengaturan ➔ Jaringan & Online**. |
+| PC kasir kedua, satu Wi-Fi | Di layar setup pilih **Hubungkan ke PC Utama**, pilih komputernya, ketik kode dari PC utama dan akun pemilik atau admin. Data tersalin, lalu mulai ulang Kivo. |
+| PC kasir di tempat lain | Tempel link dari PC utama di **Pengaturan ➔ Jaringan & Online**. |
 
 Setelah memperbarui dari versi sebelum 1.9.4, perbarui semua perangkat bersamaan dan sambungkan ulang.
 

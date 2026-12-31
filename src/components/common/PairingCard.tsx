@@ -50,9 +50,9 @@ export default function PairingCard({ revocable = false, onRevoked }: { revocabl
           <Smartphone size={18} />
         </div>
         <div className="min-w-0">
-          <h2 className="text-sm font-bold text-heading">Sambungkan HP atau browser</h2>
+          <h2 className="text-sm font-bold text-heading">Sambungkan HP, browser, atau PC kasir</h2>
           <p className="text-xs text-dim mt-0.5">
-            Buka <span className="font-mono text-heading">{pairing.address}</span> di perangkat itu, lalu ketik kode ini. Setelah itu tetap harus masuk dengan akun.
+            Buka <span className="font-mono text-heading">{pairing.address}</span> di perangkat itu, lalu ketik kode ini. Setelah itu tetap harus masuk dengan akun. PC kasir baru: pilih <span className="font-semibold text-heading">Hubungkan ke PC Utama</span> di layar setup.
           </p>
         </div>
       </div>

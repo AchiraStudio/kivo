@@ -6,7 +6,8 @@
 //! * **Phone or browser** ([`Grant::Client`]): gets `lan_access_key` by typing a short code shown
 //!   on the main PC.
 //! * **Second cashier PC** ([`Grant::Replica`]): uses the key inside the owner's link
-//!   (`online_access_key`), and may also copy and sync the database.
+//!   (`online_access_key`), and may also copy and sync the database. A new PC on the same Wi-Fi can
+//!   also earn it with the code plus the owner's or an admin's sign-in ([`handle_pair_cashier`]).
 
 use crate::commands::online::{same_key, setting, KEY_HEADER};
 use axum::{
@@ -103,7 +104,7 @@ pub async fn guard(AxumState(pool): AxumState<SqlitePool>, mut req: Request, nex
     let ip = peer_ip(&req);
     let public = !path.starts_with("/api/")
         || (req.method() == Method::GET && path == "/api/lan/info")
-        || (req.method() == Method::POST && path == "/api/lan/pair");
+        || (req.method() == Method::POST && (path == "/api/lan/pair" || path == "/api/lan/pair_cashier"));
     let grant = grant_for(&pool, req.headers().get(KEY_HEADER).and_then(|v| v.to_str().ok())).await;
     match grant {
         Some(grant) if !needs_replica(&path) || grant == Grant::Replica => {
@@ -322,7 +323,8 @@ pub fn forget_code() {
     }
 }
 
-fn check_code(ip: &str, given: &str) -> Result<(), &'static str> {
+/// `use_up`: false only looks, so a mistyped password does not cost the owner the code.
+fn check_code(ip: &str, given: &str, use_up: bool) -> Result<(), &'static str> {
     let bucket = format!("pair {ip}");
     if blocked(&bucket, 5) {
         return Err(TOO_MANY);
@@ -331,7 +333,9 @@ fn check_code(ip: &str, given: &str) -> Result<(), &'static str> {
     // Checked and used up under one lock, so two devices cannot both get in with it.
     if let Ok(mut slot) = CODE.lock() {
         if slot.as_ref().is_some_and(|(code, since)| since.elapsed() < CODE_LIFE && same_key(Some(&given), code)) {
-            *slot = None;
+            if use_up {
+                *slot = None;
+            }
             return Ok(());
         }
     }
@@ -355,10 +359,60 @@ pub struct PairResponse {
 
 /// `POST /api/lan/pair`: trades the code on the main PC's screen for the phone and browser key.
 pub async fn handle_pair(pool: &SqlitePool, ip: &str, request: PairRequest) -> Response {
-    if let Err(message) = check_code(ip, &request.code) {
+    if let Err(message) = check_code(ip, &request.code, true) {
         return denied(StatusCode::UNAUTHORIZED, message);
     }
     match client_key(pool).await {
+        Ok(key) => axum::Json(PairResponse { key }).into_response(),
+        Err(e) => denied(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+// ─── a new cashier PC on the same Wi-Fi ───────────────────────────────────────
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct PairCashierRequest {
+    pub code: String,
+    pub username: String,
+    pub password: String,
+}
+
+/// `POST /api/lan/pair_cashier`: the key of a cashier PC can copy the whole database, so the code
+/// alone is not enough: the owner or an admin also signs in. Refusals are 403, never 401, which is
+/// what a main PC too old to know this path answers.
+pub async fn handle_pair_cashier(
+    pool: &SqlitePool,
+    ip: &str,
+    request: PairCashierRequest,
+    state: tauri::State<'_, crate::AppState>,
+) -> Response {
+    let refuse = |message: &str| denied(StatusCode::FORBIDDEN, message);
+    if let Some(message) = login_blocked(ip) {
+        return refuse(message);
+    }
+    if let Err(message) = check_code(ip, &request.code, false) {
+        return refuse(message);
+    }
+    let signed_in = match crate::commands::auth::login(request.username, request.password, state).await {
+        Ok(signed_in) => signed_in,
+        Err(message) => {
+            login_failed(ip);
+            return refuse(&message);
+        }
+    };
+    // Only the sign-in was wanted, not a session.
+    let _ = sqlx::query("DELETE FROM local_sessions WHERE token = ?").bind(&signed_in.token).execute(pool).await;
+    grant_cashier(pool, ip, &request.code, &signed_in.user.role).await
+}
+
+async fn grant_cashier(pool: &SqlitePool, ip: &str, code: &str, role: &str) -> Response {
+    if !matches!(role, "owner" | "admin" | "sysadmin") {
+        return denied(StatusCode::FORBIDDEN, "Pakai akun pemilik atau admin untuk menyambungkan PC kasir.");
+    }
+    if let Err(message) = check_code(ip, code, true) {
+        return denied(StatusCode::FORBIDDEN, message);
+    }
+    match crate::commands::online::access_key(pool).await {
         Ok(key) => axum::Json(PairResponse { key }).into_response(),
         Err(e) => denied(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
@@ -425,6 +479,9 @@ mod tests {
         assert!(missing.is_empty(), "no rule for {:?}", missing);
         assert_eq!(rule("something_new"), None, "unlisted commands must be refused");
     }
+
+    /// The pairing code is one per program, so tests that use it take turns.
+    static CODE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     async fn shop() -> SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
@@ -507,6 +564,7 @@ mod tests {
         }
         assert_eq!(status(M::GET, "/api/lan/info", "").await, 200);
         assert_eq!(status(M::POST, "/api/lan/pair", "").await, 200);
+        assert_eq!(status(M::POST, "/api/lan/pair_cashier", "").await, 200);
         assert_eq!(status(M::GET, "/assets/app.js", "").await, 200);
         assert_eq!(status(M::POST, "/api/lan/rpc", "phone-key").await, 200);
         for path in ["/api/lan/export_snapshot", "/api/lan/export_database", "/api/lan/queue/pull", "/api/lan/remote/kick_drawer"] {
@@ -515,17 +573,34 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn only_an_owner_or_admin_with_the_code_gets_a_cashier_pc_key() {
+        let _turn = CODE_TESTS.lock().await;
+        let pool = shop().await;
+        let (code, _) = current_code();
+        assert_eq!(grant_cashier(&pool, "10.0.1.1", &code, "cashier").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(grant_cashier(&pool, "10.0.1.1", "00000000", "owner").await.status(), StatusCode::FORBIDDEN);
+        // Looking at the code (before the password is checked) does not use it up.
+        assert!(check_code("10.0.1.1", &code, false).is_ok());
+        let response = grant_cashier(&pool, "10.0.1.1", &code, "owner").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap()["key"], "replica-key");
+        assert_eq!(grant_cashier(&pool, "10.0.1.1", &code, "owner").await.status(), StatusCode::FORBIDDEN, "used up");
+    }
+
     #[test]
     fn a_wrong_code_is_counted_and_then_refused() {
+        let _turn = CODE_TESTS.blocking_lock();
         let (code, left) = current_code();
         assert!(code.len() == 8 && left > 0);
-        assert!(check_code("10.0.0.1", &code.to_lowercase()).is_ok());
-        assert!(check_code("10.0.0.4", &code).is_err(), "a code lets one device in");
+        assert!(check_code("10.0.0.1", &code.to_lowercase(), true).is_ok());
+        assert!(check_code("10.0.0.4", &code, true).is_err(), "a code lets one device in");
         let (code, _) = current_code();
         for _ in 0..5 {
-            assert!(check_code("10.0.0.2", "00000000").is_err());
+            assert!(check_code("10.0.0.2", "00000000", true).is_err());
         }
-        assert_eq!(check_code("10.0.0.2", &code), Err(TOO_MANY), "locked even with the right code");
-        assert!(check_code("10.0.0.3", &code).is_ok(), "other devices are not locked out");
+        assert_eq!(check_code("10.0.0.2", &code, true), Err(TOO_MANY), "locked even with the right code");
+        assert!(check_code("10.0.0.3", &code, true).is_ok(), "other devices are not locked out");
     }
 }

@@ -69,7 +69,7 @@ fn new_key() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
 
-async fn access_key(pool: &SqlitePool) -> Result<String, String> {
+pub(crate) async fn access_key(pool: &SqlitePool) -> Result<String, String> {
     let key = setting(pool, "online_access_key").await;
     if !key.is_empty() {
         return Ok(key);
@@ -546,7 +546,10 @@ pub async fn online_copy_database(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<CopyResult, String> {
     require_manager(token, state.clone()).await?;
-    let pool = &state.db_pool;
+    copy_from_main(&app, &state.db_pool).await
+}
+
+async fn copy_from_main(app: &AppHandle, pool: &SqlitePool) -> Result<CopyResult, String> {
     let address = setting(pool, "lan_paired_parent_ip").await;
     let key = setting(pool, "lan_paired_parent_key").await;
     if address.is_empty() || key.is_empty() {
@@ -580,7 +583,7 @@ pub async fn online_copy_database(
         return Err("Yang diterima bukan database Kivo.".into());
     }
 
-    let dir = crate::db::connection::data_dir(&app).map_err(|e| e.to_string())?;
+    let dir = crate::db::connection::data_dir(app).map_err(|e| e.to_string())?;
     let part = dir.join("kivo.incoming.part");
     std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
     match prepare_incoming(pool, &part, &exported_at).await {
@@ -594,6 +597,61 @@ pub async fn online_copy_database(
             let _ = std::fs::remove_file(&part);
             Err(e)
         }
+    }
+}
+
+/// The setup screen of a new PC: connect to a main PC on this Wi-Fi with the code on its screen and
+/// the owner's sign-in, then copy its database. No local account exists yet, so none is asked for:
+/// the main PC is the one that decides. Takes effect on the next start.
+#[tauri::command]
+pub async fn setup_join_lan(
+    address: String,
+    code: String,
+    username: String,
+    password: String,
+    app: AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<CopyResult, String> {
+    let (address, port) = parse_lan_address(&address)?;
+    let key = request_cashier_key(&address, &code, &username, &password).await?;
+    let pool = state.db_pool.clone();
+    save_setting(&pool, "lan_paired_parent_key", &key).await?;
+    save_setting(&pool, "lan_role", "child").await?;
+    save_setting(&pool, "lan_auto_connect", "true").await?;
+    crate::commands::lan::connect_lan_parent(address, Some(port), None, app.clone(), state).await?;
+    copy_from_main(&app, &pool).await
+}
+
+/// "192.168.1.8", "192.168.1.8:3699" or "http://192.168.1.8:3699" as (address, port).
+fn parse_lan_address(raw: &str) -> Result<(String, u16), String> {
+    let bad = || "Alamat tidak valid. Contoh: 192.168.1.8".to_string();
+    let raw = raw.trim();
+    let url = if raw.contains("://") { raw.to_string() } else { format!("http://{raw}") };
+    let url = reqwest::Url::parse(&url).map_err(|_| bad())?;
+    let host = url.host_str().filter(|_| url.scheme() == "http").ok_or_else(bad)?;
+    let port = url.port().unwrap_or(3699);
+    Ok((format!("http://{host}:{port}"), port))
+}
+
+async fn request_cashier_key(address: &str, code: &str, username: &str, password: &str) -> Result<String, String> {
+    let fail = |_: reqwest::Error| "PC utama tidak merespons. Pastikan Kivo di sana menyala dan satu Wi-Fi.".to_string();
+    let response = reqwest::Client::builder()
+        // The main PC may check the account online first.
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(fail)?
+        .post(format!("{address}/api/lan/pair_cashier"))
+        .json(&lan_auth::PairCashierRequest { code: code.into(), username: username.into(), password: password.into() })
+        .send()
+        .await
+        .map_err(fail)?;
+    match response.status().as_u16() {
+        200 => response.json::<serde_json::Value>().await.map_err(fail)?["key"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| "Jawaban PC utama tidak dikenali.".into()),
+        403 => Err(response.text().await.map_err(fail)?),
+        _ => Err("Perbarui Kivo di PC utama ke versi terbaru, lalu coba lagi.".into()),
     }
 }
 
@@ -630,6 +688,17 @@ mod tests {
         );
         assert!(parse_link("https://abc.trycloudflare.com/").is_err());
         assert!(parse_link("192.168.1.8").is_err());
+    }
+
+    #[test]
+    fn typed_wifi_addresses_are_understood() {
+        let expected = ("http://192.168.1.8:3699".to_string(), 3699);
+        for typed in ["192.168.1.8", " 192.168.1.8:3699 ", "http://192.168.1.8:3699/"] {
+            assert_eq!(parse_lan_address(typed).unwrap(), expected, "{typed}");
+        }
+        assert_eq!(parse_lan_address("10.0.0.2:4000").unwrap().1, 4000);
+        assert!(parse_lan_address("").is_err());
+        assert!(parse_lan_address("https://abc.trycloudflare.com").is_err());
     }
 
     #[test]
